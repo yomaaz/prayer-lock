@@ -1,6 +1,6 @@
 # 🕌 Prayer Lock
 
-**Adhan, iqamah, and a lock screen that won't let you skip salah — for Linux (GNOME).**
+**Adhan, iqamah, and a lock screen that won't let you skip salah — for Linux and Windows.**
 
 At every prayer your PC plays the adhan. A few minutes before iqamah the screen locks with a full-screen reminder, and it only unlocks once you click **"I prayed"** (or **"I have an emergency / excuse"**). The next prayer and its countdown sit in your top bar, along with your prayer streak.
 
@@ -18,13 +18,43 @@ At every prayer your PC plays the adhan. A few minutes before iqamah the screen 
 - 🔒 **Lock screen before iqamah** — locks 5 min before iqamah; the **I prayed** button unlocks 5 min after iqamah. Covers every monitor. Super key, Alt+Tab, Alt+F4 and hot corners are blocked while it's up.
 - 🆘 **Emergency / excuse button** — always available. Type a reason (optional) and you get a reminder 30 min later to pray when you can.
 - 😴 **"Did you pray?" after sleep** — suspended your PC and woke up after a prayer? It asks about every prayer you missed in the last 18 hours.
-- 🕐 **Top bar** — next prayer + countdown, e.g. `Asr 3:18 PM · 1h 12m` (turns yellow 15 min before, green between adhan and iqamah). Click it for all of today's times, *Play Adhan*, *Stop Adhan*, and your stats.
+- 🕐 **Top bar** (Linux) / **system tray** (Windows) — next prayer + countdown, e.g. `Asr 3:18 PM · 1h 12m` (turns yellow 15 min before, green between adhan and iqamah). Click it for all of today's times, *Play Adhan*, *Stop Adhan*, and your stats.
 - 🔥 **Streaks & stats** — days in a row with all 5 prayers, on-time %, and which prayer needs the most work.
 - 🌍 **Works anywhere** — Umm al-Qura, Muslim World League, ISNA, Egypt, Karachi, Dubai, Kuwait, Qatar, Singapore, Turkey, France, Russia; Standard or Hanafi Asr.
 
 ---
 
-## 📦 Install
+## 🪟 Install on Windows
+
+**Requirements:** Windows 10 or 11.
+
+1. Go to the [**latest release**](https://github.com/yomaaz/prayer-lock/releases/latest) and download **`PrayerLock.exe`**.
+2. Double-click it.
+   - Windows may show **"Windows protected your PC"** because the app isn't signed. Click **More info → Run anyway**.
+3. The **Settings** window opens:
+   - Type your **city** → **Search** → click your city in the list.
+   - The **calculation method** for your country is picked for you — change it if your masjid uses another.
+   - Choose **Standard or Hanafi** Asr and the **minutes between adhan and iqamah**.
+   - Keep **"Start Prayer Lock when Windows starts"** ticked → **Save**.
+4. A green 🌙 icon appears next to the clock (if you don't see it, click the **^** arrow and drag it onto the taskbar). **Hover** it for the next prayer, **click** it for today's times, Play/Stop Adhan, your stats, Settings, and **Test the lock screen**.
+
+That's it — the adhan downloads in the background on first start.
+
+<p align="center">
+  <img src="screenshots/windows-lock.png" width="58%" alt="Prayer Lock lock screen on Windows">
+  <img src="screenshots/windows-settings.png" width="30%" alt="Prayer Lock settings window on Windows">
+</p>
+
+**On Windows:**
+- The lock covers every monitor and blocks the Windows key, Alt+Tab, Alt+F4 and Ctrl+Shift+Esc. **Ctrl+Alt+Del can't be blocked** — Windows doesn't allow it.
+- Your settings and history are in `%APPDATA%\PrayerLock` (paste that into File Explorer's address bar). Advanced settings from the table below can be edited in `config.json` there.
+- Some antivirus programs are suspicious of new unsigned apps that watch the keyboard (that's how the lock blocks Alt+Tab). If yours complains, you can allow `PrayerLock.exe` — the full source is in [`windows/`](windows/).
+- **Updating:** download the new `PrayerLock.exe` from the latest release and replace the old one (quit the old one first in Task Manager). Your settings and history are kept.
+- **Uninstall:** open Settings from the tray icon, untick *Start Prayer Lock when Windows starts*, Save, end *PrayerLock* in Task Manager, then delete `PrayerLock.exe` and the `%APPDATA%\PrayerLock` folder.
+
+---
+
+## 🐧 Install on Linux
 
 ### Requirements
 
@@ -72,7 +102,9 @@ Your settings and prayer history are kept. Log out and back in afterwards if the
 
 ---
 
-## 🧪 Try it out
+## 🧪 Try it out (Linux)
+
+On Windows, use **Test the lock screen** and **Play Adhan** in the tray menu.
 
 ```bash
 prayer-lock times        # today's adhan / lock / iqamah / unlock times
@@ -116,7 +148,9 @@ If your PC was asleep or off at a prayer's lock time, you'll see **"Did you pray
 
 ## ⚙️ Settings
 
-Everything is in **`~/.local/share/prayer-lock/config.json`**. Edit it with any text editor — changes apply within a few seconds, no restart needed. (From the top bar: click the times → **Edit settings**.)
+On **Windows**, city, method, Asr and iqamah times are in **Settings** (tray icon); everything else is in `%APPDATA%\PrayerLock\config.json`.
+
+On **Linux**, everything is in **`~/.local/share/prayer-lock/config.json`**. Edit it with any text editor — changes apply within a few seconds, no restart needed. (From the top bar: click the times → **Edit settings**.)
 
 | Setting | What it does |
 |---|---|
@@ -159,7 +193,9 @@ Everything is in **`~/.local/share/prayer-lock/config.json`**. Edit it with any 
 
 **My shortcuts stopped working** (e.g. after a crash) → `prayer-lock restore`
 
-**Is the service running?** → `systemctl --user status prayer-lock`  ·  logs: `journalctl --user -u prayer-lock -f`
+**Windows: nothing happens at prayer time** → Make sure the green icon is in the tray (start `PrayerLock.exe` again if not), and check your city in Settings.
+
+**Is the service running?** (Linux) → `systemctl --user status prayer-lock`  ·  logs: `journalctl --user -u prayer-lock -f`
 
 **Turn it off temporarily** → `systemctl --user stop prayer-lock` (starts again on next login).
 
@@ -167,7 +203,9 @@ Everything is in **`~/.local/share/prayer-lock/config.json`**. Edit it with any 
 
 ---
 
-## 🗑️ Uninstall
+## 🗑️ Uninstall (Linux)
+
+(Windows: see [Install on Windows](#-install-on-windows).)
 
 ```bash
 ./uninstall.sh            # keeps your prayer history
@@ -178,7 +216,8 @@ Everything is in **`~/.local/share/prayer-lock/config.json`**. Edit it with any 
 
 ## 📝 Notes
 
-- Prayer times are calculated locally (PrayTimes.org algorithm) — no internet needed after install. The installer only goes online to look up your city (open-meteo.com) and download the adhan (archive.org).
+- Prayer times are calculated locally (PrayTimes.org algorithm) — no internet needed after setup. The app only goes online to look up your city (open-meteo.com) and download the adhan (archive.org).
+- The Windows `.exe` is built automatically from this repo's source by [GitHub Actions](.github/workflows/windows.yml), which also runs a self-test on a real Windows machine (lock screen, keyboard blocking, audio, tray) before every release.
 - Times follow your PC's **timezone** — make sure it's set correctly (Settings → System → Date & Time).
 - In Ramadan, Umm al-Qura and Qatar automatically use 120 min for Isha.
 - Very high latitudes (above ~55°) can give unusual Fajr/Isha times in summer — use `minute_adjust` or your masjid's timetable.
