@@ -352,8 +352,9 @@ SKIP_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
                 "ApplicationManager_ImmersiveShellWindow", "TopLevelWindowForOverflowXamlIsland"}
 
 
-def close_all_apps():
-    """Politely close every other app window (sends WM_CLOSE, like clicking X)."""
+def close_all_apps(only_pids=None):
+    """Politely close every other app window (sends WM_CLOSE, like clicking X).
+    only_pids limits it to those processes (used by the self-test)."""
     me = os.getpid()
     targets = []
 
@@ -366,7 +367,7 @@ def close_all_apps():
             return True
         pid = wt.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if pid.value == me:
+        if pid.value == me or (only_pids is not None and pid.value not in only_pids):
             return True
         cls = ctypes.create_unicode_buffer(256)
         user32.GetClassNameW(hwnd, cls, 256)
@@ -1137,9 +1138,13 @@ def selftest(out):
         restore_audio(v)
         step("audio_restored", v.get() == before)
         import subprocess
-        subprocess.Popen(["notepad.exe"])
+        np = subprocess.Popen(["notepad.exe"])
         time.sleep(3)
-        step("close_all_apps_count", close_all_apps())
+        # only target notepad here - closing *everything* would close the build machine's own console
+        pids = {np.pid} | {int(l.split('","')[1]) for l in subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq notepad.exe", "/FO", "CSV", "/NH"],
+            capture_output=True, text=True).stdout.splitlines() if l.startswith('"')}
+        step("close_all_apps_count", close_all_apps(only_pids=pids))
         time.sleep(2)
         step("notepad_closed", "notepad.exe" not in subprocess.run(
             ["tasklist", "/FI", "IMAGENAME eq notepad.exe"], capture_output=True, text=True).stdout.lower())
