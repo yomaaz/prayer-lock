@@ -21,6 +21,7 @@ At every prayer your PC plays the adhan. A few minutes before iqamah the screen 
 - 😴 **"Did you pray?" after sleep** — suspended your PC and woke up after a prayer? It asks about every prayer you missed in the last 18 hours.
 - 🕐 **Top bar** (Linux) / **system tray** (Windows) — next prayer + countdown, e.g. `Asr 3:18 PM · 1h 12m` (turns yellow 15 min before, green between adhan and iqamah). Click it for all of today's times, *Play Adhan*, *Stop Adhan*, and your stats.
 - 🔥 **Streaks & stats** — days in a row with all 5 prayers, on-time %, and which prayer needs the most work.
+- ⬆️ **Updates itself — but asks first.** Once a day it checks for a new version and asks *Update / Later*. Never while the lock screen is up. Turn it off with `"check_updates": false`.
 - 🌍 **Works anywhere** — Umm al-Qura, Muslim World League, ISNA, Egypt, Karachi, Dubai, Kuwait, Qatar, Singapore, Turkey, France, Russia; Standard or Hanafi Asr.
 
 ---
@@ -48,10 +49,10 @@ That's it — the adhan downloads in the background on first start.
 </p>
 
 **On Windows:**
-- The lock covers every monitor and blocks the Windows key, Alt+Tab, Alt+F4 and Ctrl+Shift+Esc. **Ctrl+Alt+Del can't be blocked** — Windows doesn't allow it.
+- The lock covers every monitor and hides the taskbar until you unlock. It blocks the Windows key, Alt+Tab, Alt+F4 and Ctrl+Shift+Esc. **Ctrl+Alt+Del can't be blocked** — Windows doesn't allow it.
 - Your settings and history are in `%APPDATA%\PrayerLock` (paste that into File Explorer's address bar). Advanced settings from the table below can be edited in `config.json` there.
 - Some antivirus programs are suspicious of new unsigned apps that watch the keyboard (that's how the lock blocks Alt+Tab). If yours complains, you can allow `PrayerLock.exe` — the full source is in [`windows/`](windows/).
-- **Updating:** download the new `PrayerLock.exe` from the latest release and replace the old one (quit the old one first in Task Manager). Your settings and history are kept.
+- **Updating:** when a new version is out, a card pops up in the corner — click **Update** and it downloads, checks and restarts by itself. You can also click **Check for updates** in the tray menu. Your settings and history are kept.
 - **Uninstall:** open Settings from the tray icon, untick *Start Prayer Lock when Windows starts*, Save, end *PrayerLock* in Task Manager, then delete `PrayerLock.exe` and the `%APPDATA%\PrayerLock` folder.
 
 ---
@@ -93,6 +94,8 @@ Then **log out and log back in once** so the prayer times appear in the top bar.
 > ⚠️ Don't run it with `sudo` — run it as yourself.
 
 ### Updating
+
+Prayer Lock checks once a day and shows a notification with **Update / Later** — click Update and it does the rest. You can also click **Check for updates** in the top-bar menu, or run `python3 ~/.local/share/prayer-lock/prayer_lock.py check-update`. To update by hand:
 
 ```bash
 cd prayer-lock
@@ -168,6 +171,7 @@ On **Linux**, everything is in **`~/.local/share/prayer-lock/config.json`**. Edi
 | `play_adhan` | `false` to turn the adhan off |
 | `force_system_volume` / `adhan_system_volume` | Raise system volume during the adhan (1.0 = 100%) |
 | `lock_enabled` | `false` to keep the adhan but disable the lock |
+| `check_updates` | `false` to stop the daily "new version available" check |
 | `lock_transparency` | `0` = solid lock screen; up to `80` = see-through, so you can see what you left open (Windows: slider in Settings) |
 
 **Use your own adhan:** put an mp3 at `~/.local/share/prayer-lock/audio/` and change `adhan_file` / `adhan_fajr_file`.

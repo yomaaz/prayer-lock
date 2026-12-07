@@ -694,15 +694,15 @@ class LockScreen:
         M = ("main",)
         wrap = int(min(860 * s, self.W * .66))
         shadow_text(cv, cx, Y(-248), "P R A Y E R   L O C K", (UI, px(10, s), "bold"), "#8fb3a7", M, shadow=False)
-        shadow_text(cv, cx, Y(-178), f"صلاة {core.ARABIC.get(prayer, '')}", (AR, px(66, s), "bold"), GOLD, M)
+        shadow_text(cv, cx, Y(-184), f"صلاة {core.ARABIC.get(prayer, '')}", (AR, px(66, s), "bold"), GOLD, M)
         title = (f"Did you pray {prayer}?" if missed_adhan else
                  f"It's time for {prayer}" + (f"  ·  Iqamah {fmt(iqamah)}" if iqamah else ""))
         shadow_text(cv, cx, Y(-104), title, (UI, px(27, s), "bold"), FG, M)
-        sub = (f"Your PC was asleep or off when {prayer} came in at {fmt(missed_adhan)}. "
-               "If you haven't prayed yet, go pray now, then confirm." if missed_adhan else
+        sub = (f"Your PC was asleep when {prayer} came in at {fmt(missed_adhan)}. Not prayed yet? Go pray now."
+               if missed_adhan else
                "Get up, make wudu and pray. The PC unlocks after you confirm.")
         shadow_text(cv, cx, Y(-56), sub, (UI, px(14, s)), MUTED, M, width=wrap)
-        self.clock = shadow_text(cv, cx, Y(-6), "", (UI, px(15, s), "bold"), GOLD, M)
+        self.clock = shadow_text(cv, cx, Y(-2), "", (UI, px(15, s), "bold"), GOLD, M)
         shadow_text(cv, cx, Y(36), "“Indeed, prayer has been decreed upon the believers a decree of specified "
                     "times.”  — An-Nisa 4:103", (UI, px(11, s), "italic"), "#8fb3a7", M, width=wrap)
         bw = int(270 * s)
