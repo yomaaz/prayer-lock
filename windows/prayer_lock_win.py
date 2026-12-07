@@ -1494,8 +1494,19 @@ def selftest(out):
     use_data_dir(os.path.join(out, "data"))
     res = {"ok": False, "steps": {}}
 
+    def save_res():
+        with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as f:
+            json.dump(res, f, indent=2, ensure_ascii=False, default=repr)
+
     def step(name, value=True):
         res["steps"][name] = value
+        save_res()  # written after every step, so a crash still shows how far it got
+
+    import faulthandler
+    import traceback
+    crash_log = open(os.path.join(out, "crash.txt"), "w")
+    faulthandler.enable(crash_log)
+    sys.stderr = crash_log  # windowed exe has no console; Tk errors go here
 
     try:
         cfg = dict(DEFAULT_CONFIG, city="Makkah", latitude=21.4225, longitude=39.8262, method="Umm al-Qura")
@@ -1504,6 +1515,7 @@ def selftest(out):
         step("times", {k: v.strftime("%H:%M") for k, v in times.items()})
         step("monitors", monitors())
         app = App()
+        app.root.report_callback_exception = lambda *e: step("tk_error", "".join(traceback.format_exception(*e)))
         app.cfg = load_cfg()
         app.state = core.load_state()
         step("keyboard_hook", app.blocker.start())
