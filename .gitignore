@@ -2,3 +2,7 @@ __pycache__/
 *.pyc
 config.json
 audio/
+build/
+dist/
+*.spec
+windows/icon.ico

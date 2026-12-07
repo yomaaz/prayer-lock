@@ -1,0 +1,61 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main, windows]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tools
+        run: pip install pyinstaller pystray pillow pycaw comtypes
+
+      - name: Make icon
+        working-directory: windows
+        run: python -c "from prayer_lock_win import make_icon_image; make_icon_image(256).save('icon.ico', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(256,256)])"
+
+      - name: Build PrayerLock.exe
+        run: >
+          pyinstaller --onefile --windowed --name PrayerLock
+          --icon windows/icon.ico --paths .
+          --hidden-import pystray._win32 --collect-submodules pycaw --collect-submodules comtypes
+          windows/prayer_lock_win.py
+
+      - name: Self-test (real UI, screenshots)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force selftest | Out-Null
+          $p = Start-Process -FilePath dist\PrayerLock.exe -ArgumentList '--selftest', "$PWD\selftest" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); Write-Error "self-test timed out" }
+          Get-Content selftest\result.json
+          $r = Get-Content selftest\result.json | ConvertFrom-Json
+          if (-not $r.ok) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrayerLock-windows
+          path: dist/PrayerLock.exe
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest
+          path: selftest
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/PrayerLock.exe
