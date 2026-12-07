@@ -710,6 +710,7 @@ class Tray:
             pystray.Menu.SEPARATOR, *stats,
             pystray.Menu.SEPARATOR,
             M("Settings…", lambda: send(("settings",))),
+            M("Test the lock screen", lambda: send(("test",))),
             M("Prayer history", lambda: send(("history",))),
         ))
 
@@ -832,6 +833,8 @@ class App:
                         self.popup.close()
                 elif ev[0] == "settings":
                     SetupWindow(self, on_saved=self.reload)
+                elif ev[0] == "test" and self.lock is None:
+                    self.show_lock("Test", 10, "test", test=True)
                 elif ev[0] == "history":
                     if os.path.exists(core.LOG_FILE):
                         os.startfile(core.LOG_FILE)
@@ -999,8 +1002,12 @@ def selftest(out):
         step("autostart_set", get_autostart())
         if not had:
             set_autostart(False)
+        app.seed_first_run()
         app.check()
         step("scheduler_check", bool(app._times) and len(app._stats.get("lines", [])) >= 3)
+        step("fresh_install_no_lock", app.lock is None)
+        if app.lock:
+            raise RuntimeError("fresh install opened a lock")
         app.root.after_cancel(app._check_job)
 
         def grab(name):
