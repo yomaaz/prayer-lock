@@ -14,6 +14,7 @@ At every prayer your PC plays the adhan. A few minutes before iqamah the screen 
 ## ✨ Features
 
 - 🔊 **Adhan at every prayer** — Masjid al-Haram recordings, made loud, with a separate Fajr adhan (*as-salatu khayrun min an-nawm*). The system volume is raised and unmuted while it plays, then put back.
+- 🔕 **Don't want the adhan?** Turn it off with one click — the *Adhan at prayer times* switch in the top bar (Linux) or tray menu / Settings (Windows). You still get a notification and the lock.
 - ⏹️ **Stop the adhan** anytime: from the notification, the top bar, or the *Stop Adhan* app.
 - 🔒 **Lock screen before iqamah** — locks 5 min before iqamah; the **I prayed** button unlocks 5 min after iqamah. Covers every monitor. Super key, Alt+Tab, Alt+F4 and hot corners are blocked while it's up.
 - 🔇 **Stops your media** — when the lock appears, YouTube, Spotify & co. are paused and the speakers are muted until you unlock. A **Close all apps** button on the lock screen closes your open windows (like clicking each X).
@@ -168,7 +169,7 @@ On **Linux**, everything is in **`~/.local/share/prayer-lock/config.json`**. Edi
 | `prayed_button_minutes_after_iqamah` | When *I prayed* becomes clickable (default 5) |
 | `warn_minutes_before_iqamah` | Warning notification this many minutes before the lock |
 | `emergency_reminder_minutes` | Reminder delay after using the emergency button |
-| `play_adhan` | `false` to turn the adhan off |
+| `play_adhan` | `false` to turn the adhan sound off (you still get a notification and the lock). Easier: the **Adhan at prayer times** switch in the top-bar / tray menu, or the checkbox in Windows Settings |
 | `force_system_volume` / `adhan_system_volume` | Raise system volume during the adhan (1.0 = 100%) |
 | `lock_enabled` | `false` to keep the adhan but disable the lock |
 | `check_updates` | `false` to stop the daily "new version available" check |
