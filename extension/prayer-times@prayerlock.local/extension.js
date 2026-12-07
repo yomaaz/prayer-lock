@@ -67,6 +67,15 @@ function readData() {
     }
 }
 
+function readConfig() {
+    try {
+        const [ok, bytes] = GLib.file_get_contents(CONFIG);
+        return ok ? JSON.parse(new TextDecoder().decode(bytes)) : {};
+    } catch (e) {
+        return {};
+    }
+}
+
 function run(args) {
     try {
         Gio.Subprocess.new(args, Gio.SubprocessFlags.NONE);
@@ -89,6 +98,9 @@ export default class PrayerTimesExtension extends Extension {
         this._button.menu.addAction('Play Adhan', () => {
             run(['python3', APP, 'test-adhan', this._currentPrayer ?? 'Dhuhr']);
         });
+        this._adhanSwitch = new PopupMenu.PopupSwitchMenuItem('Adhan at prayer times', true);
+        this._adhanSwitch.connect('toggled', (_item, on) => run(['python3', APP, 'adhan', on ? 'on' : 'off']));
+        this._button.menu.addMenuItem(this._adhanSwitch);
         this._button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this._rows = new PopupMenu.PopupMenuSection();
         this._button.menu.addMenuItem(this._rows);
@@ -101,7 +113,11 @@ export default class PrayerTimesExtension extends Extension {
         this._button.menu.addAction('Edit settings', () => run(['xdg-open', CONFIG]));
         this._button.menu.addAction('Check for updates', () => run(['python3', APP, 'check-update']));
         this._button.menu.addAction('Prayer history', () => run(['xdg-open', HISTORY]));
-        this._button.menu.connect('open-state-changed', (_m, open) => { if (open) this._update(); });
+        this._button.menu.connect('open-state-changed', (_m, open) => {
+            if (!open) return;
+            this._update();
+            this._adhanSwitch.setToggleState(readConfig().play_adhan !== false);
+        });
 
         Main.panel.addToStatusArea(this.uuid, this._button, 1, 'center');
         this._update();

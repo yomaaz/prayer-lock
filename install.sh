@@ -121,11 +121,14 @@ for x in r:
   echo "  Minutes between adhan and iqamah (press Enter for the default):"
   f="$(ask "  Fajr" 25)"; d="$(ask "  Dhuhr" 20)"; a="$(ask "  Asr" 20)"; mg="$(ask "  Maghrib" 10)"; is="$(ask "  Isha" 20)"
 
-  python3 - "$SRC/config.example.json" "$APP_DIR/config.json" "$city" "$lat" "$lon" "$method" "$asr" "$f" "$d" "$a" "$mg" "$is" <<'PY'
+  adhan="$(ask "Play the adhan out loud at each prayer time? (y/n)" y)"
+
+  python3 - "$SRC/config.example.json" "$APP_DIR/config.json" "$city" "$lat" "$lon" "$method" "$asr" "$adhan" "$f" "$d" "$a" "$mg" "$is" <<'PY'
 import json, sys
-src, dst, city, lat, lon, method, asr, *iq = sys.argv[1:]
+src, dst, city, lat, lon, method, asr, adhan, *iq = sys.argv[1:]
 c = json.load(open(src))
-c.update(city=city, latitude=float(lat), longitude=float(lon), method=method, asr_method=asr)
+c.update(city=city, latitude=float(lat), longitude=float(lon), method=method, asr_method=asr,
+         play_adhan=not adhan.strip().lower().startswith("n"))
 c["iqamah_minutes"] = dict(zip(["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"], map(int, iq)))
 json.dump(c, open(dst, "w"), indent=2, ensure_ascii=False)
 PY

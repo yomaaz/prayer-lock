@@ -13,6 +13,7 @@ Usage:
   prayer_lock.py test-missed   show the "Did you pray?" screen for a missed prayer
   prayer_lock.py test-adhan    play the adhan now
   prayer_lock.py stop-adhan    stop the adhan that is playing
+  prayer_lock.py adhan on|off  turn the adhan sound at prayer times on or off
   prayer_lock.py restore       restore GNOME shortcuts if something went wrong
 """
 import datetime as dt
@@ -36,6 +37,16 @@ ARABIC = {"Fajr": "الفجر", "Dhuhr": "الظهر", "Asr": "العصر", "Mag
 def load_config():
     with open(os.path.join(APP_DIR, "config.json")) as f:
         return json.load(f)
+
+
+def set_config(**values):
+    """Change settings in config.json (the service picks them up within 10 s)."""
+    path = os.path.join(APP_DIR, "config.json")
+    c = load_config()
+    c.update(values)
+    with open(path + ".tmp", "w") as f:
+        json.dump(c, f, indent=2, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
 
 
 # --------------------------------------------------------------------------
@@ -887,7 +898,7 @@ class Daemon:
                     if now - adhan < self.ADHAN_GRACE:
                         title = f"Adhan — {prayer} ({ARABIC[prayer]})"
                         body = f"Iqamah at {iqamah:%I:%M %p}. The PC will lock at {lock_at:%I:%M %p}."
-                        if self.cfg["play_adhan"]:
+                        if self.cfg.get("play_adhan", True):
                             play_adhan(self.cfg, prayer, title, body)
                         else:
                             notify(title, body)
@@ -1007,6 +1018,13 @@ def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
     if cmd in ("version", "--version"):
         print(f"Prayer Lock {VERSION}")
+    elif cmd == "adhan":
+        arg = sys.argv[2].lower() if len(sys.argv) > 2 else "status"
+        if arg in ("on", "off"):
+            set_config(play_adhan=arg == "on")
+        on = load_config().get("play_adhan", True)
+        print(f"Adhan at prayer times: {'on' if on else 'off'}"
+              + ("" if on else " (you still get a notification, and the lock still works)"))
     elif cmd == "check-update":  # from the top-bar menu
         rel = update_available()
         if rel:

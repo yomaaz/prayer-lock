@@ -990,7 +990,7 @@ class SetupWindow:
         w.title("Prayer Lock — Settings")
         w.resizable(False, False)
         w.attributes("-topmost", True)
-        f = ttk.Frame(w, padding=(26, 22, 26, 22))
+        f = ttk.Frame(w, padding=(26, 18, 26, 18))
         f.pack(fill="both", expand=True)
         f.columnconfigure(0, weight=1)
 
@@ -1005,7 +1005,7 @@ class SetupWindow:
 
         def section(row, text):
             ttk.Label(f, text=text, style="Head.TLabel").grid(row=row, column=0, columnspan=4, sticky="w",
-                                                              pady=(18, 6))
+                                                              pady=(14, 5))
 
         section(1, "📍  Your city")
         self.q = ttk.Entry(f, width=38, font=(UI, 10))
@@ -1056,14 +1056,17 @@ class SetupWindow:
         self.trans_lbl.pack(side="left")
         self._trans_text()
 
+        self.adhan = tk.BooleanVar(value=c.get("play_adhan", True) is not False)
         self.auto = tk.BooleanVar(value=get_autostart() or first_run)
         self.upd = tk.BooleanVar(value=c.get("check_updates", True) is not False)
+        ttk.Checkbutton(f, text="Play the adhan out loud at each prayer time", variable=self.adhan
+                        ).grid(row=13, column=0, columnspan=4, sticky="w", pady=(14, 0))
         ttk.Checkbutton(f, text="Start Prayer Lock when Windows starts", variable=self.auto
-                        ).grid(row=12, column=0, columnspan=4, sticky="w", pady=(16, 0))
+                        ).grid(row=14, column=0, columnspan=4, sticky="w", pady=(4, 0))
         ttk.Checkbutton(f, text="Tell me when there's a new version", variable=self.upd
-                        ).grid(row=13, column=0, columnspan=4, sticky="w", pady=(4, 0))
+                        ).grid(row=15, column=0, columnspan=4, sticky="w", pady=(4, 0))
         ttk.Button(f, text="Save", style="Accent.TButton", command=self.save
-                   ).grid(row=14, column=3, sticky="e", pady=(18, 0))
+                   ).grid(row=16, column=3, sticky="e", pady=(12, 0))
         w.protocol("WM_DELETE_WINDOW", self.cancel_first_run if first_run else w.destroy)
         w.update_idletasks()
         dark_title_bar(w)
@@ -1116,6 +1119,7 @@ class SetupWindow:
         c["asr_method"] = self.asr.get()
         c["lock_transparency"] = int(float(self.trans.get()))
         c["check_updates"] = bool(self.upd.get())
+        c["play_adhan"] = bool(self.adhan.get())
         try:
             c["iqamah_minutes"] = {p: int(sb.get()) for p, sb in self.iq.items()}
         except ValueError:
@@ -1154,6 +1158,8 @@ class Tray:
         self.icon = pystray.Icon(APP_NAME, make_icon_image(), "Prayer Lock", pystray.Menu(
             M("Play Adhan", lambda: send(("play",))),
             M("Stop Adhan", lambda: send(("stop",))),
+            M("Adhan at prayer times", lambda: send(("toggle_adhan",)),
+              checked=lambda i: (self.app.cfg or {}).get("play_adhan", True) is not False),
             pystray.Menu.SEPARATOR, *times,
             pystray.Menu.SEPARATOR, *stats,
             pystray.Menu.SEPARATOR,
@@ -1334,6 +1340,8 @@ class App:
                     self.player.stop()
                     if self.popup:
                         self.popup.close()
+                elif ev[0] == "toggle_adhan":
+                    self.set_adhan(not self.cfg.get("play_adhan", True))
                 elif ev[0] == "settings":
                     SetupWindow(self, on_saved=self.reload)
                 elif ev[0] == "redo" and self.lock is None:
@@ -1370,6 +1378,16 @@ class App:
                     self.check()
                     return
         self.notify("Prayer Lock", "No answered prayer to reopen.")
+
+    def set_adhan(self, on):
+        c = load_cfg() or self.cfg
+        c["play_adhan"] = bool(on)
+        save_cfg(c)
+        self.cfg = c
+        if self.tray:
+            self.tray.update(self.tray.icon.title)
+        self.notify("Prayer Lock", "Adhan turned on." if on else
+                    "Adhan turned off — you still get a notification, and the lock still works.")
 
     def reload(self):
         self.cfg = load_cfg()
@@ -1555,6 +1573,10 @@ def selftest(out):
         step("autostart_set", get_autostart())
         if not had:
             set_autostart(False)
+        app.set_adhan(False)
+        step("adhan_off_saved", load_cfg()["play_adhan"] is False)
+        app.set_adhan(True)
+        step("adhan_on_saved", load_cfg()["play_adhan"] is True)
         app.seed_first_run()
         app.check()
         step("scheduler_check", bool(app._times) and len(app._stats.get("lines", [])) >= 3)
