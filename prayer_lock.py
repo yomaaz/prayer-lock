@@ -508,8 +508,38 @@ def make_lock_window(app, prayer, delay_seconds, on_done, iqamah=None, missed_ad
     ebox.append(row)
     stack.add_named(ebox, "emergency")
 
+    covers = []  # plain fullscreen windows on every other monitor
+
+    def add_covers():
+        if state["finished"]:
+            return False
+        display = win.get_display()
+        surface = win.get_surface()
+        main_mon = display.get_monitor_at_surface(surface) if surface else None
+        monitors = display.get_monitors()
+        for i in range(monitors.get_n_items()):
+            mon = monitors.get_item(i)
+            if mon == main_mon:
+                continue
+            cover = Gtk.ApplicationWindow(application=app, title="Prayer Lock")
+            cover.add_css_class("prayerlock")
+            cover.set_decorated(False)
+            cover.set_deletable(False)
+            lbl = Gtk.Label(label=f"صلاة {ARABIC.get(prayer, '')}\n\nIt's time for {prayer}",
+                            justify=Gtk.Justification.CENTER)
+            lbl.add_css_class("title")
+            cover.set_child(lbl)
+            cover.connect("close-request", lambda *_: not state["finished"])
+            cover.fullscreen_on_monitor(mon)
+            cover.present()
+            covers.append((cover, mon))
+        win.present()  # keep the buttons focused
+        return False
+
     def finish(result, text=""):
         state["finished"] = True
+        for cover, _ in covers:
+            cover.destroy()
         win.destroy()
         on_done(prayer, result, text)
 
@@ -531,11 +561,15 @@ def make_lock_window(app, prayer, delay_seconds, on_done, iqamah=None, missed_ad
             prayed.set_sensitive(True)
         if not win.is_fullscreen():
             win.fullscreen()
+        for cover, mon in covers:
+            if not cover.is_fullscreen():
+                cover.fullscreen_on_monitor(mon)
         if not win.is_active():
             win.present()
         return True
 
     def on_map(*_):
+        GLib.timeout_add(300, add_covers)  # once we know which monitor the main window is on
         surface = win.get_surface()
         try:
             surface.inhibit_system_shortcuts(None)  # GNOME asks once to allow this
@@ -586,8 +620,23 @@ class Daemon:
         if self.test_lock:
             self.show_lock("Test", 10, test=True)
             return
+        if not os.path.exists(STATE_FILE):
+            self.seed_first_run()
         self.check()
         self.GLib.timeout_add_seconds(10, self.check)
+
+    def seed_first_run(self):
+        """Fresh install: treat every prayer that already happened as handled, so
+        new users aren't asked about prayers from before they installed."""
+        now = dt.datetime.now()
+        for day in (now.date() - dt.timedelta(days=1), now.date()):
+            for prayer, adhan, iqamah in schedule(day, self.cfg):
+                lock_at = iqamah - dt.timedelta(minutes=self.cfg["lock_minutes_before_iqamah"])
+                key = f"{day.isoformat()}-{prayer}"
+                for suffix, t in (("-adhan", adhan), ("-warn", lock_at), ("-lock", lock_at)):
+                    if t <= now:
+                        self.state["done"].append(key + suffix)
+        save_state(self.state)
 
     def done(self, key):
         return key in self.state["done"]

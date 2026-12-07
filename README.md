@@ -4,16 +4,21 @@
 
 At every prayer your PC plays the adhan. A few minutes before iqamah the screen locks with a full-screen reminder, and it only unlocks once you click **"I prayed"** (or **"I have an emergency / excuse"**). The next prayer and its countdown sit in your top bar, along with your prayer streak.
 
+<p align="center">
+  <img src="screenshots/lock-screen.png" width="49%" alt="Lock screen at Asr: Iqamah at 3:15 PM, the I prayed button unlocks in 9:29">
+  <img src="screenshots/missed-prayer.png" width="49%" alt="After waking the PC: Did you pray Dhuhr?">
+</p>
+
 ---
 
 ## ✨ Features
 
 - 🔊 **Adhan at every prayer** — Masjid al-Haram recordings, made loud, with a separate Fajr adhan (*as-salatu khayrun min an-nawm*). The system volume is raised and unmuted while it plays, then put back.
 - ⏹️ **Stop the adhan** anytime: from the notification, the top bar, or the *Stop Adhan* app.
-- 🔒 **Lock screen before iqamah** — locks 5 min before iqamah; the **I prayed** button unlocks 5 min after iqamah. Super key, Alt+Tab, Alt+F4 and hot corners are blocked while it's up.
+- 🔒 **Lock screen before iqamah** — locks 5 min before iqamah; the **I prayed** button unlocks 5 min after iqamah. Covers every monitor. Super key, Alt+Tab, Alt+F4 and hot corners are blocked while it's up.
 - 🆘 **Emergency / excuse button** — always available. Type a reason (optional) and you get a reminder 30 min later to pray when you can.
 - 😴 **"Did you pray?" after sleep** — suspended your PC and woke up after a prayer? It asks about every prayer you missed in the last 18 hours.
-- 🕐 **Top bar** — next prayer + countdown (turns yellow 15 min before, green between adhan and iqamah). Click it for all of today's times, *Play Adhan*, *Stop Adhan*, and your stats.
+- 🕐 **Top bar** — next prayer + countdown, e.g. `Asr 3:18 PM · 1h 12m` (turns yellow 15 min before, green between adhan and iqamah). Click it for all of today's times, *Play Adhan*, *Stop Adhan*, and your stats.
 - 🔥 **Streaks & stats** — days in a row with all 5 prayers, on-time %, and which prayer needs the most work.
 - 🌍 **Works anywhere** — Umm al-Qura, Muslim World League, ISNA, Egypt, Karachi, Dubai, Kuwait, Qatar, Singapore, Turkey, France, Russia; Standard or Hanafi Asr.
 
@@ -21,7 +26,18 @@ At every prayer your PC plays the adhan. A few minutes before iqamah the screen 
 
 ## 📦 Install
 
-**Requirements:** Linux with GNOME (Ubuntu 22.04+, Fedora, etc.). Other desktops get everything except the top-bar times.
+### Requirements
+
+| | Adhan + lock screen | Top-bar times |
+|---|---|---|
+| **Ubuntu 24.04 or newer** (GNOME 46+) | ✅ | ✅ |
+| **Ubuntu 22.04** (GNOME 42) | ✅ | ❌ GNOME too old |
+| **Other GNOME 45+ distros** (Fedora 39+, Arch, Debian 13…) | ✅ | ✅ |
+| **KDE, XFCE, Cinnamon…** | ✅ (shortcut blocking is GNOME-only) | ❌ |
+
+Tested on Ubuntu 26.04 (GNOME 50, Wayland). Fedora and Arch support in the installer is **untested** — if something fails there, please [open an issue](https://github.com/yomaaz/prayer-lock/issues). On Fedora you may need [RPM Fusion](https://rpmfusion.org/Configuration) for `ffmpeg`.
+
+### Steps
 
 Open a terminal and run:
 
@@ -43,6 +59,16 @@ The installer will:
 Then **log out and log back in once** so the prayer times appear in the top bar.
 
 > ⚠️ Don't run it with `sudo` — run it as yourself.
+
+### Updating
+
+```bash
+cd prayer-lock
+git pull
+./install.sh
+```
+
+Your settings and prayer history are kept. Log out and back in afterwards if the top bar changed.
 
 ---
 
@@ -73,14 +99,18 @@ Tests don't count toward your stats.
 | **5 min after iqamah** | **I prayed** button becomes clickable |
 | **You click I prayed** | Unlocks, logs it, shows your streak |
 
-Example (Riyadh, Umm al-Qura):
+Example (`prayer-lock times` in Makkah, Umm al-Qura, December):
 
 ```
 Prayer   Adhan      PC locks   Iqamah     Unlock from
-Fajr     04:50 AM   05:10 AM   05:15 AM   05:20 AM
-Dhuhr    11:31 AM   11:46 AM   11:51 AM   11:56 AM
-...
+Fajr     05:25 AM   05:45 AM   05:50 AM   05:55 AM
+Dhuhr    12:12 PM   12:27 PM   12:32 PM   12:37 PM
+Asr      03:18 PM   03:33 PM   03:38 PM   03:43 PM
+Maghrib  05:39 PM   05:44 PM   05:49 PM   05:54 PM
+Isha     07:09 PM   07:24 PM   07:29 PM   07:34 PM
 ```
+
+If your PC was asleep or off at a prayer's lock time, you'll see **"Did you pray …?"** when you come back, with the *I prayed* button available straight away. Prayers from before you installed are never asked about.
 
 ---
 
