@@ -2,6 +2,7 @@ import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import St from 'gi://St';
 import Clutter from 'gi://Clutter';
+import Meta from 'gi://Meta';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
@@ -12,6 +13,39 @@ const DATA_FILE = `${HOME}/.local/state/prayer-lock/today.json`;
 const APP = `${HOME}/.local/share/prayer-lock/prayer_lock.py`;
 const CONFIG = `${HOME}/.local/share/prayer-lock/config.json`;
 const HISTORY = `${HOME}/.local/state/prayer-lock/history.csv`;
+
+// D-Bus API the Prayer Lock service calls from the lock screen
+const DBUS_IFACE = `
+<node>
+  <interface name="local.prayerlock.Shell">
+    <method name="CloseAllWindows">
+      <arg type="s" direction="in" name="exclude"/>
+      <arg type="i" direction="out" name="closed"/>
+    </method>
+  </interface>
+</node>`;
+
+class ShellApi {
+    // Politely close every normal app window (like clicking its X), except ours.
+    CloseAllWindows(exclude) {
+        let closed = 0;
+        const now = global.get_current_time();
+        for (const actor of global.get_window_actors()) {
+            const w = actor.meta_window;
+            if (!w || w.is_skip_taskbar())
+                continue;
+            const type = w.get_window_type();
+            if (type !== Meta.WindowType.NORMAL && type !== Meta.WindowType.DIALOG)
+                continue;
+            const id = `${w.get_gtk_application_id() ?? ''} ${w.get_wm_class() ?? ''} ${w.get_title() ?? ''}`;
+            if (exclude && id.includes(exclude))
+                continue;
+            w.delete(now);
+            closed++;
+        }
+        return closed;
+    }
+}
 
 function fmtTime(ts) {
     return GLib.DateTime.new_from_unix_local(ts).format('%l:%M %p').trim();
@@ -43,6 +77,8 @@ function run(args) {
 
 export default class PrayerTimesExtension extends Extension {
     enable() {
+        this._api = Gio.DBusExportedObject.wrapJSObject(DBUS_IFACE, new ShellApi());
+        this._api.export(Gio.DBus.session, '/local/prayerlock/Shell');
         this._button = new PanelMenu.Button(0.0, 'Prayer Times', false);
         const box = new St.BoxLayout({style_class: 'panel-status-menu-box'});
         this._label = new St.Label({text: '…', y_align: Clutter.ActorAlign.CENTER,
@@ -61,6 +97,7 @@ export default class PrayerTimesExtension extends Extension {
         this._button.menu.addMenuItem(this._stats);
         this._button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this._button.menu.addAction('Stop Adhan', () => run(['python3', APP, 'stop-adhan']));
+        this._button.menu.addAction('Reopen last prayer screen', () => run(['python3', APP, 'redo']));
         this._button.menu.addAction('Edit settings', () => run(['xdg-open', CONFIG]));
         this._button.menu.addAction('Prayer history', () => run(['xdg-open', HISTORY]));
         this._button.menu.connect('open-state-changed', (_m, open) => { if (open) this._update(); });
@@ -74,6 +111,8 @@ export default class PrayerTimesExtension extends Extension {
     }
 
     disable() {
+        this._api?.unexport();
+        this._api = null;
         if (this._timer) GLib.source_remove(this._timer);
         this._timer = null;
         this._button?.destroy();

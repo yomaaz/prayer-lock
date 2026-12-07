@@ -95,6 +95,16 @@ user32.GetAncestor.argtypes = [wt.HWND, wt.UINT]
 user32.GetAncestor.restype = wt.HWND
 user32.SetForegroundWindow.argtypes = [wt.HWND]
 user32.GetForegroundWindow.restype = wt.HWND
+WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+user32.EnumWindows.argtypes = [WNDENUMPROC, wt.LPARAM]
+user32.IsWindowVisible.argtypes = [wt.HWND]
+user32.GetWindow.argtypes = [wt.HWND, wt.UINT]
+user32.GetWindow.restype = wt.HWND
+user32.GetWindowTextLengthW.argtypes = [wt.HWND]
+user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+user32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
+user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.LPCWSTR]
 kernel32.CreateMutexW.restype = wt.HANDLE
 kernel32.GetModuleHandleW.restype = wt.HMODULE
@@ -231,6 +241,18 @@ class Volume:
         except Exception:
             self.ep = None
 
+    def peak(self):
+        """Current output level 0..1 (is anything making sound?)."""
+        try:
+            from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+            from comtypes import CLSCTX_ALL, cast, POINTER
+            dev = AudioUtilities.GetSpeakers()
+            raw = getattr(dev, "_dev", dev)
+            m = cast(raw.Activate(IAudioMeterInformation._iid_, CLSCTX_ALL, None), POINTER(IAudioMeterInformation))
+            return max(m.GetPeakValue() for _ in range(3) if not threading.Event().wait(0.08))
+        except Exception:
+            return 0.0
+
     def get(self):
         if not self.ep:
             return None
@@ -324,6 +346,75 @@ class Player:
         if self.saved and self.vol:
             self.vol.set(*self.saved)
         self.saved = None
+
+
+SKIP_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow",
+                "ApplicationManager_ImmersiveShellWindow", "TopLevelWindowForOverflowXamlIsland"}
+
+
+def close_all_apps():
+    """Politely close every other app window (sends WM_CLOSE, like clicking X)."""
+    me = os.getpid()
+    targets = []
+
+    def cb(hwnd, _lp):
+        if not user32.IsWindowVisible(hwnd) or user32.GetWindow(hwnd, 4):    # GW_OWNER: skip owned popups
+            return True
+        if user32.GetWindowTextLengthW(hwnd) == 0:
+            return True
+        if user32.GetWindowLongW(hwnd, -20) & 0x80:                        # WS_EX_TOOLWINDOW
+            return True
+        pid = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == me:
+            return True
+        cls = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, cls, 256)
+        if cls.value in SKIP_CLASSES:
+            return True
+        cloaked = ctypes.c_int(0)
+        try:
+            ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), 4)  # hidden UWP shells
+        except Exception:
+            pass
+        if not cloaked.value:
+            targets.append(hwnd)
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(cb), 0)
+    for hwnd in targets:
+        user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+    return len(targets)
+
+
+SAVED_AUDIO = lambda: os.path.join(DATA, "saved_audio.json")  # noqa: E731
+
+
+def quiet_for_lock(vol):
+    """Pause whatever is playing (media key) and mute until unlock."""
+    if vol.peak() > 0.01:
+        user32.keybd_event(0xB3, 0, 0, 0)   # VK_MEDIA_PLAY_PAUSE
+        user32.keybd_event(0xB3, 0, 2, 0)
+    saved = vol.get()
+    if saved and not os.path.exists(SAVED_AUDIO()):
+        with open(SAVED_AUDIO(), "w") as f:
+            json.dump(saved, f)
+        vol.set(saved[0], True)
+
+
+def restore_audio(vol):
+    try:
+        with open(SAVED_AUDIO()) as f:
+            level, muted = json.load(f)
+        vol.set(level, muted)
+        os.remove(SAVED_AUDIO())
+    except FileNotFoundError:
+        pass
+    except Exception:
+        try:
+            os.remove(SAVED_AUDIO())
+        except Exception:
+            pass
 
 
 def download_audio():
@@ -477,6 +568,10 @@ class LockScreen:
         self.prayed.pack()
         FlatButton(self.page_main, "I have an emergency / excuse", self.show_emergency, BG, "#e7a6a0",
                    "{Segoe UI} 12", padx=22, pady=8, border="#7a3f3a", hover_bg="#13302a").pack(pady=(14, 0))
+        FlatButton(self.page_main, "Close all apps", self.close_apps, BG, MUTED, "{Segoe UI} 11",
+                   padx=18, pady=6, border="#3e5a51", hover_bg="#13302a").pack(pady=(10, 0))
+        self.close_status = label(self.page_main, "", 11, MUTED)
+        self.close_status.pack(pady=(6, 0))
 
         self.page_emerg = tk.Frame(self.main, bg=BG)
         label(self.page_emerg, "Emergency / Excuse", 28, bold=True).pack()
@@ -494,6 +589,11 @@ class LockScreen:
                    "{Segoe UI} 13", padx=24, pady=9, hover_bg="#bf544b").pack(side="left", padx=8)
 
         self.tick()
+
+    def close_apps(self):
+        n = close_all_apps()
+        self.close_status.config(text=f"Closed {n} window{'' if n == 1 else 's'}. Apps with unsaved work may ask "
+                                      "you after you unlock." if n else "No open apps to close.")
 
     def show_emergency(self):
         self.page_main.place_forget()
@@ -710,6 +810,7 @@ class Tray:
             pystray.Menu.SEPARATOR, *stats,
             pystray.Menu.SEPARATOR,
             M("Settings…", lambda: send(("settings",))),
+            M("Reopen last prayer screen", lambda: send(("redo",))),
             M("Test the lock screen", lambda: send(("test",))),
             M("Prayer history", lambda: send(("history",))),
         ))
@@ -793,6 +894,7 @@ class App:
 
     def start(self):
         self.cfg = load_cfg()
+        restore_audio(Volume())  # in case we were closed while locked
         threading.Thread(target=download_audio, daemon=True).start()
         self.state = core.load_state()
         if not os.path.exists(core.STATE_FILE):
@@ -833,6 +935,8 @@ class App:
                         self.popup.close()
                 elif ev[0] == "settings":
                     SetupWindow(self, on_saved=self.reload)
+                elif ev[0] == "redo" and self.lock is None:
+                    self.redo_last()
                 elif ev[0] == "test" and self.lock is None:
                     self.show_lock("Test", 10, "test", test=True)
                 elif ev[0] == "history":
@@ -843,6 +947,20 @@ class App:
         except queue.Empty:
             pass
         self.root.after(200, self.pump)
+
+    def redo_last(self):
+        """Re-open the most recently answered prayer (e.g. emergency pressed by mistake)."""
+        now = dt.datetime.now()
+        for day in (now.date(), now.date() - dt.timedelta(days=1)):
+            for prayer, _, _ in reversed(core.schedule(day, self.cfg)):
+                key = f"{day.isoformat()}-{prayer}"
+                if key + "-lock" in self.state["done"]:
+                    self.state["done"].remove(key + "-lock")
+                    self.state.setdefault("reopen", []).append(key)
+                    core.save_state(self.state)
+                    self.check()
+                    return
+        self.notify("Prayer Lock", "No answered prayer to reopen.")
 
     def reload(self):
         self.cfg = load_cfg()
@@ -893,7 +1011,8 @@ class App:
                 if lock_at <= now and not self.done(key + "-lock") and self.lock is None:
                     if now - lock_at < self.MISSED_WINDOW and cfg.get("lock_enabled", True):
                         delay = max(0, int((unlock_at - now).total_seconds()))
-                        missed = adhan if now - lock_at > self.MISSED_AFTER else None
+                        reopened = key in self.state.get("reopen", [])
+                        missed = adhan if now - lock_at > self.MISSED_AFTER and not reopened else None
                         self.show_lock(prayer, delay, key, iqamah, missed)
                     else:
                         self.mark(key + "-lock")
@@ -941,12 +1060,17 @@ class App:
         if self.popup:
             self.popup.close()
         self.blocker.start()
+        self.vol = getattr(self, "vol", None) or Volume()
+        quiet_for_lock(self.vol)
 
         def on_done(result, text):
             self.blocker.stop()
+            restore_audio(self.vol)
             self.lock = None
             if test:
                 return
+            if key in self.state.get("reopen", []):
+                self.state["reopen"].remove(key)
             self.mark(key + "-lock")
             core.log_event(prayer, result + ("-late" if missed_adhan else ""), text, day=key[:10])
             if result == "emergency":
@@ -1006,6 +1130,19 @@ def selftest(out):
         app.check()
         step("scheduler_check", bool(app._times) and len(app._stats.get("lines", [])) >= 3)
         step("fresh_install_no_lock", app.lock is None)
+        v = Volume()
+        before = v.get()
+        quiet_for_lock(v)
+        step("muted_during_lock", bool(v.get() and v.get()[1]))
+        restore_audio(v)
+        step("audio_restored", v.get() == before)
+        import subprocess
+        subprocess.Popen(["notepad.exe"])
+        time.sleep(3)
+        step("close_all_apps_count", close_all_apps())
+        time.sleep(2)
+        step("notepad_closed", "notepad.exe" not in subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq notepad.exe"], capture_output=True, text=True).stdout.lower())
         if app.lock:
             raise RuntimeError("fresh install opened a lock")
         app.root.after_cancel(app._check_job)

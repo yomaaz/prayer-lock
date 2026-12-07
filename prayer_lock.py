@@ -6,6 +6,7 @@ Usage:
   prayer_lock.py               run the background daemon
   prayer_lock.py times         print today's prayer + iqamah times
   prayer_lock.py stats         show streaks and prayer stats
+  prayer_lock.py redo [PRAYER] re-open a prayer's screen (e.g. pressed emergency by mistake)
   prayer_lock.py test-lock     show the lock screen now (prayed button after 10s)
   prayer_lock.py test-missed   show the "Did you pray?" screen for a missed prayer
   prayer_lock.py test-adhan    play the adhan now
@@ -332,12 +333,13 @@ def play_adhan(cfg, prayer, title=None, body=None):
 
     proc = subprocess.Popen(
         ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "-volume", str(cfg["adhan_volume"]), path])
+    restored = threading.Lock()
+    proc.restore_volume = lambda: restored.acquire(blocking=False) and saved and _set_sink_volume(*saved)
     _adhan_proc = proc
 
     def restore_after():
         proc.wait()
-        if saved:
-            _set_sink_volume(*saved)
+        proc.restore_volume()
 
     def stop_button():
         r = subprocess.run(
@@ -353,10 +355,79 @@ def play_adhan(cfg, prayer, title=None, body=None):
 
 
 def stop_adhan():
+    """Stop our adhan and put the volume back right away (before anything else touches it)."""
     global _adhan_proc
-    if _adhan_proc and _adhan_proc.poll() is None:
-        _adhan_proc.terminate()
+    proc = _adhan_proc
+    if proc:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        proc.restore_volume()
     _adhan_proc = None
+
+
+SAVED_AUDIO_FILE = os.path.join(STATE_DIR, "saved_audio.json")
+
+
+def pause_media():
+    """Pause every media player (YouTube in Chrome/Firefox, Spotify, VLC...) via MPRIS."""
+    try:
+        import gi
+        from gi.repository import Gio, GLib
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        names = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                              "ListNames", None, GLib.VariantType("(as)"), 0, 2000, None).unpack()[0]
+        for name in names:
+            if name.startswith("org.mpris.MediaPlayer2."):
+                try:
+                    bus.call_sync(name, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player",
+                                  "Pause", None, None, 0, 1000, None)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def close_all_apps():
+    """Ask GNOME (via our top-bar extension) to close every other app window.
+    Returns how many windows were asked to close, or None if unavailable."""
+    try:
+        import gi
+        from gi.repository import Gio, GLib
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        r = bus.call_sync("org.gnome.Shell", "/local/prayerlock/Shell", "local.prayerlock.Shell",
+                          "CloseAllWindows", GLib.Variant("(s)", ("local.prayerlock",)),
+                          GLib.VariantType("(i)"), 0, 3000, None)
+        return r.unpack()[0]
+    except Exception:
+        return None
+
+
+def mute_for_lock():
+    """Mute the speakers while locked (catches anything that ignored Pause)."""
+    if os.path.exists(SAVED_AUDIO_FILE):
+        return
+    saved = _get_sink_volume()
+    if saved:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(SAVED_AUDIO_FILE, "w") as f:
+            json.dump(saved, f)
+        subprocess.run(["wpctl", "set-mute", SINK, "1"])
+
+
+def restore_audio():
+    if not os.path.exists(SAVED_AUDIO_FILE):
+        return
+    try:
+        with open(SAVED_AUDIO_FILE) as f:
+            vol, muted = json.load(f)
+        _set_sink_volume(vol, muted)
+    except Exception:
+        pass
+    os.remove(SAVED_AUDIO_FILE)
 
 
 def stop_adhan_anywhere():
@@ -407,6 +478,7 @@ def block_shortcuts():
 
 
 def restore_shortcuts():
+    restore_audio()
     if not os.path.exists(SAVED_KEYS_FILE):
         return
     with open(SAVED_KEYS_FILE) as f:
@@ -484,6 +556,23 @@ def make_lock_window(app, prayer, delay_seconds, on_done, iqamah=None, missed_ad
     emergency.add_css_class("emergency")
     emergency.set_margin_top(10)
     box.append(emergency)
+    close_apps = Gtk.Button(label="Close all apps", halign=Gtk.Align.CENTER)
+    close_apps.add_css_class("back")
+    close_apps.set_margin_top(4)
+    box.append(close_apps)
+    close_status = Gtk.Label()
+    close_status.add_css_class("sub")
+    box.append(close_status)
+
+    def on_close_apps(*_):
+        n = close_all_apps()
+        if n is None:
+            close_status.set_text("Closing apps needs the Prayer Times top-bar extension — log out and back in once.")
+        else:
+            close_status.set_text(f"Closed {n} window{'' if n == 1 else 's'}. Apps with unsaved work may ask you "
+                                  "after you unlock." if n else "No open apps to close.")
+
+    close_apps.connect("clicked", on_close_apps)
     stack.add_named(box, "main")
 
     # --- emergency confirmation page
@@ -677,7 +766,8 @@ class Daemon:
                 if lock_at <= now and not self.done(key + "-lock") and self.locked is None:
                     if now - lock_at < self.MISSED_WINDOW and self.cfg.get("lock_enabled", True):
                         delay = max(0, int((unlock_at - now).total_seconds()))
-                        missed = adhan if now - lock_at > self.MISSED_AFTER else None
+                        reopened = key in self.state.get("reopen", [])
+                        missed = adhan if now - lock_at > self.MISSED_AFTER and not reopened else None
                         self.show_lock(prayer, delay, key=key, iqamah=iqamah, missed_adhan=missed)
                     else:
                         self.mark(key + "-lock")
@@ -686,6 +776,8 @@ class Daemon:
     def show_lock(self, prayer, delay, key=None, test=False, iqamah=None, missed_adhan=None):
         self.locked = prayer
         stop_adhan()
+        pause_media()
+        mute_for_lock()
         block_shortcuts()
 
         def on_done(p, result, text):
@@ -695,6 +787,8 @@ class Daemon:
                 print(f"test result: {result} {text}")
                 self.app.quit()
                 return
+            if key in self.state.get("reopen", []):
+                self.state["reopen"].remove(key)
             self.mark(key + "-lock")
             log_event(p, result + ("-late" if missed_adhan else ""), text, day=key[:10])
             # ask about the next missed prayer (if any) right away
@@ -746,9 +840,41 @@ def print_times():
         print(f"{prayer:<9}" + "".join(f"{t:%I:%M %p}".ljust(11) for t in (adhan, lock, iqamah, unlock)))
 
 
+def redo(args):
+    """Re-open a prayer's lock screen (e.g. you pressed emergency by mistake).
+    The new answer replaces the old one in your stats."""
+    state = load_state()
+    if not args:  # most recently answered prayer
+        today = dt.date.today()
+        cands = [f"{d.isoformat()}-{p}" for d in (today, today - dt.timedelta(days=1)) for p in reversed(PRAYERS)]
+        args = next(([k[11:], k[:10]] for k in cands if k + "-lock" in state["done"]), None)
+        if not args:
+            print("No answered prayer to reopen.")
+            return
+    if args[0].capitalize() not in PRAYERS:
+        print("Usage: prayer-lock redo [Fajr|Dhuhr|Asr|Maghrib|Isha] [YYYY-MM-DD]")
+        return
+    prayer = args[0].capitalize()
+    day = args[1] if len(args) > 1 else dt.date.today().isoformat()
+    key = f"{day}-{prayer}"
+    if key + "-lock" not in state["done"]:
+        print(f"{prayer} on {day} hasn't been answered yet — nothing to redo.")
+        return
+    state["done"] = [k for k in state["done"] if k != key + "-lock"]
+    state.setdefault("reopen", [])
+    if key not in state["reopen"]:
+        state["reopen"].append(key)
+    save_state(state)
+    r = subprocess.run(["systemctl", "--user", "restart", "prayer-lock.service"])
+    print(f"Re-opening the {prayer} screen…" if r.returncode == 0 else
+          "Saved — the screen will open when the Prayer Lock service next starts.")
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
-    if cmd == "stats":
+    if cmd == "redo":
+        redo(sys.argv[2:])
+    elif cmd == "stats":
         print_stats()
     elif cmd == "times":
         print_times()
