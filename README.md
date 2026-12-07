@@ -16,6 +16,7 @@ At every prayer your PC plays the adhan. A few minutes before iqamah the screen 
 - 🔊 **Adhan at every prayer** — Masjid al-Haram recordings, made loud, with a separate Fajr adhan (*as-salatu khayrun min an-nawm*). The system volume is raised and unmuted while it plays, then put back.
 - ⏹️ **Stop the adhan** anytime: from the notification, the top bar, or the *Stop Adhan* app.
 - 🔒 **Lock screen before iqamah** — locks 5 min before iqamah; the **I prayed** button unlocks 5 min after iqamah. Covers every monitor. Super key, Alt+Tab, Alt+F4 and hot corners are blocked while it's up.
+- 🔇 **Stops your media** — when the lock appears, YouTube, Spotify & co. are paused and the speakers are muted until you unlock. A **Close all apps** button on the lock screen closes your open windows (like clicking each X).
 - 🆘 **Emergency / excuse button** — always available. Type a reason (optional) and you get a reminder 30 min later to pray when you can.
 - 😴 **"Did you pray?" after sleep** — suspended your PC and woke up after a prayer? It asks about every prayer you missed in the last 18 hours.
 - 🕐 **Top bar** (Linux) / **system tray** (Windows) — next prayer + countdown, e.g. `Asr 3:18 PM · 1h 12m` (turns yellow 15 min before, green between adhan and iqamah). Click it for all of today's times, *Play Adhan*, *Stop Adhan*, and your stats.
@@ -113,6 +114,7 @@ prayer-lock stop-adhan   # stop it
 prayer-lock test-lock    # show the lock screen (button unlocks after 10 seconds)
 prayer-lock test-missed  # show the "Did you pray?" screen
 prayer-lock stats        # your streak and stats
+prayer-lock redo         # re-open the last prayer's screen (pressed emergency by mistake?)
 ```
 
 > If `prayer-lock` isn't found, open a new terminal (or use `~/.local/bin/prayer-lock`).
@@ -190,6 +192,10 @@ On **Linux**, everything is in **`~/.local/share/prayer-lock/config.json`**. Edi
 **No sound** → Run `prayer-lock test-adhan`. Make sure the files exist in `~/.local/share/prayer-lock/audio/`; re-run `./install.sh` to download them again.
 
 **GNOME asks "allow Prayer Lock to inhibit shortcuts?"** → Click **Allow** (only asked once). This lets the lock screen block Super/Alt+Tab.
+
+**Pressed the emergency button by mistake?** → Top bar / tray menu → **Reopen last prayer screen** (or `prayer-lock redo` on Linux). Your new answer replaces the old one in your stats.
+
+**"Close all apps" says it needs the extension** (Linux) → Log out and back in once after installing or updating.
 
 **My shortcuts stopped working** (e.g. after a crash) → `prayer-lock restore`
 
