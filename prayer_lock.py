@@ -6,6 +6,8 @@ Usage:
   prayer_lock.py               run the background daemon
   prayer_lock.py times         print today's prayer + iqamah times
   prayer_lock.py stats         show streaks and prayer stats
+  prayer_lock.py update        check for a newer version and install it
+  prayer_lock.py version       show the installed version
   prayer_lock.py redo [PRAYER] re-open a prayer's screen (e.g. pressed emergency by mistake)
   prayer_lock.py test-lock     show the lock screen now (prayed button after 10s)
   prayer_lock.py test-missed   show the "Did you pray?" screen for a missed prayer
@@ -25,6 +27,8 @@ STATE_DIR = os.path.expanduser("~/.local/state/prayer-lock")
 STATE_FILE = os.path.join(STATE_DIR, "state.json")
 LOG_FILE = os.path.join(STATE_DIR, "history.csv")
 SAVED_KEYS_FILE = os.path.join(STATE_DIR, "saved_shortcuts.json")
+VERSION = "1.2.0"
+REPO = "yomaaz/prayer-lock"
 PRAYERS = ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"]
 ARABIC = {"Fajr": "الفجر", "Dhuhr": "الظهر", "Asr": "العصر", "Maghrib": "المغرب", "Isha": "العشاء"}
 
@@ -290,6 +294,93 @@ def print_stats():
     print("On time per prayer (30 days): " + "  ".join(
         f"{p} {pct(v['on_time'], v['answered'])}" for p, v in s["per_prayer_30"].items()))
     print(f"Total prayers prayed: {s['all_time_prayed']}")
+
+
+# --------------------------------------------------------------------------
+# Updates (shared with the Windows app). Only asks GitHub "what's the latest
+# release?" - nothing about you is sent.
+# --------------------------------------------------------------------------
+def version_tuple(v):
+    try:
+        return tuple(int(x) for x in str(v).lstrip("vV").split(".")[:3])
+    except ValueError:
+        return (0,)
+
+
+def latest_release(timeout=15):
+    """{'version', 'notes', 'url', 'tarball', 'assets': {name: {'url', 'sha256', 'size'}}} or None."""
+    import urllib.request
+    req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
+                                 headers={"User-Agent": "PrayerLock", "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            d = json.load(r)
+    except Exception:
+        return None
+    assets = {a["name"]: {"url": a["browser_download_url"], "size": a.get("size"),
+                          "sha256": (a.get("digest") or "").removeprefix("sha256:") or None}
+              for a in d.get("assets", [])}
+    return {"version": d.get("tag_name", "").lstrip("vV"), "notes": d.get("body") or "",
+            "url": d.get("html_url"), "tarball": d.get("tarball_url"), "assets": assets}
+
+
+def update_available(timeout=15):
+    """The latest release if it's newer than this version, else None."""
+    rel = latest_release(timeout)
+    if rel and version_tuple(rel["version"]) > version_tuple(VERSION):
+        return rel
+    return None
+
+
+def offer_update(rel, on_accept):
+    """Notification with Update / Later buttons (blocks until answered - call from a thread)."""
+    r = subprocess.run(
+        ["notify-send", "-a", "Prayer Lock", "-i", "software-update-available", "-u", "critical",
+         "-A", "update=Update", "-A", "later=Later",
+         f"Prayer Lock {rel['version']} is available",
+         f"You have {VERSION}. Update now? Your settings and prayer history are kept."],
+        capture_output=True, text=True)
+    if r.stdout.strip() == "update":
+        on_accept(rel)
+
+
+def start_linux_update(rel):
+    """Run the update as a separate job, so restarting the service doesn't kill it."""
+    cmd = ["python3", os.path.join(APP_DIR, "prayer_lock.py"), "update-now", rel["tarball"], rel["version"]]
+    r = subprocess.run(["systemd-run", "--user", "--collect", "--quiet", "--unit",
+                        f"prayer-lock-update-{os.getpid()}", *cmd], capture_output=True, text=True)
+    if r.returncode != 0:
+        subprocess.Popen(cmd, start_new_session=True)
+
+
+def update_now(tarball_url, version):
+    """Download a release's source and run its install.sh (settings/history are kept)."""
+    import tarfile
+    import tempfile
+    import urllib.request
+    notify("Updating Prayer Lock…", f"Downloading version {version}.")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            req = urllib.request.Request(tarball_url, headers={"User-Agent": "PrayerLock"})
+            tgz = os.path.join(tmp, "src.tar.gz")
+            with urllib.request.urlopen(req, timeout=120) as r, open(tgz, "wb") as f:
+                f.write(r.read())
+            with tarfile.open(tgz) as t:
+                t.extractall(tmp, filter="data")
+            src = next(os.path.join(tmp, d) for d in os.listdir(tmp)
+                       if os.path.isfile(os.path.join(tmp, d, "install.sh")))
+            r = subprocess.run(["bash", os.path.join(src, "install.sh")], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=600)
+            if r.returncode != 0:
+                raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1:] or ["install.sh failed"])
+        notify(f"Prayer Lock updated to {version}",
+               "If the top-bar times look old, log out and back in once.")
+        return True
+    except Exception as e:
+        msg = e.args[0][0] if e.args and isinstance(e.args[0], list) and e.args[0] else str(e)
+        notify("Prayer Lock update failed", f"{msg[:200]}\nYou can update by hand: git pull && ./install.sh",
+               urgent=True)
+        return False
 
 
 def notify(title, body, urgent=False):
@@ -726,6 +817,34 @@ class Daemon:
             self.seed_first_run()
         self.check()
         self.GLib.timeout_add_seconds(10, self.check)
+        self.GLib.timeout_add_seconds(90, self.maybe_check_update)
+        self.GLib.timeout_add_seconds(3600, self.maybe_check_update)
+
+    UPDATE_EVERY = 24 * 3600
+
+    def maybe_check_update(self):
+        """At most once a day: ask GitHub for a newer release, then ask the user."""
+        import threading
+        now = dt.datetime.now().timestamp()
+        if now - self.state.get("last_update_check", 0) < self.UPDATE_EVERY or self.cfg.get("check_updates") is False:
+            return True
+        self.state["last_update_check"] = now
+        save_state(self.state)
+
+        def work():
+            rel = update_available()
+            if rel:
+                self.GLib.idle_add(lambda: (self.ask_update(rel), False)[1])
+
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def ask_update(self, rel):
+        import threading
+        if self.locked:  # never during the prayer screen
+            self.GLib.timeout_add_seconds(300, lambda: (self.ask_update(rel), False)[1])
+            return
+        threading.Thread(target=offer_update, args=(rel, start_linux_update), daemon=True).start()
 
     def seed_first_run(self):
         """Fresh install: treat every prayer that already happened as handled, so
@@ -886,7 +1005,23 @@ def redo(args):
 
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
-    if cmd == "redo":
+    if cmd in ("version", "--version"):
+        print(f"Prayer Lock {VERSION}")
+    elif cmd == "check-update":  # from the top-bar menu
+        rel = update_available()
+        if rel:
+            offer_update(rel, start_linux_update)
+        else:
+            notify("Prayer Lock is up to date", f"You have the latest version ({VERSION}).")
+    elif cmd == "update":  # from a terminal
+        rel = update_available()
+        if not rel:
+            print(f"You have the latest version ({VERSION}).")
+        elif input(f"Update Prayer Lock {VERSION} → {rel['version']}? [y/N] ").strip().lower() == "y":
+            update_now(rel["tarball"], rel["version"])
+    elif cmd == "update-now" and len(sys.argv) > 3:
+        update_now(sys.argv[2], sys.argv[3])
+    elif cmd == "redo":
         redo(sys.argv[2:])
     elif cmd == "stats":
         print_stats()

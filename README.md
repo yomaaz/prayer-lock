@@ -36,6 +36,7 @@ At every prayer your PC plays the adhan. A few minutes before iqamah the screen 
    - Type your **city** → **Search** → click your city in the list.
    - The **calculation method** for your country is picked for you — change it if your masjid uses another.
    - Choose **Standard or Hanafi** Asr and the **minutes between adhan and iqamah**.
+   - Optional: drag **Lock screen see-through** to the right to see what you left open behind the lock.
    - Keep **"Start Prayer Lock when Windows starts"** ticked → **Save**.
 4. A green 🌙 icon appears next to the clock (if you don't see it, click the **^** arrow and drag it onto the taskbar). **Hover** it for the next prayer, **click** it for today's times, Play/Stop Adhan, your stats, Settings, and **Test the lock screen**.
 
@@ -167,6 +168,7 @@ On **Linux**, everything is in **`~/.local/share/prayer-lock/config.json`**. Edi
 | `play_adhan` | `false` to turn the adhan off |
 | `force_system_volume` / `adhan_system_volume` | Raise system volume during the adhan (1.0 = 100%) |
 | `lock_enabled` | `false` to keep the adhan but disable the lock |
+| `lock_transparency` | `0` = solid lock screen; up to `80` = see-through, so you can see what you left open (Windows: slider in Settings) |
 
 **Use your own adhan:** put an mp3 at `~/.local/share/prayer-lock/audio/` and change `adhan_file` / `adhan_fajr_file`.
 

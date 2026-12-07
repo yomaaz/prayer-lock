@@ -106,6 +106,7 @@ user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
 user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
 user32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
 user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
 kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.LPCWSTR]
 kernel32.CreateMutexW.restype = wt.HANDLE
 kernel32.GetModuleHandleW.restype = wt.HMODULE
@@ -495,37 +496,158 @@ def geocode(q):
 
 
 # ---------------------------------------------------------------- UI pieces
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageGrab, ImageTk  # noqa: E402
+
+PANEL, FIELD, LINE = "#0f2a23", "#0a1f1a", "#2c4a41"
+_FONT_CACHE = {}
+
+
 def fmt(t):
     return t.strftime("%I:%M %p").lstrip("0")
 
 
-def label(parent, text, size, color=FG, bold=False, italic=False, wrap=0):
-    style = (" bold" if bold else "") + (" italic" if italic else "")
-    return tk.Label(parent, text=text, bg=BG, fg=color, font=f"{{Segoe UI}} {size}{style}",
-                    wraplength=wrap or 0, justify="center")
+def font_family(*names):
+    """First installed font from the list (Tk silently falls back otherwise)."""
+    import tkinter.font as tkfont
+    if "families" not in _FONT_CACHE:
+        _FONT_CACHE["families"] = set(tkfont.families())
+    return next((n for n in names if n in _FONT_CACHE["families"]), names[-1])
 
 
-class FlatButton(tk.Label):
-    """Coloured button (native Windows buttons ignore background colours)."""
+def ui_font():
+    return font_family("Segoe UI Variable Display", "Segoe UI")
 
-    def __init__(self, parent, text, command, bg, fg, font, padx=20, pady=8, border=None,
-                 disabled_bg=None, hover_bg=None):
-        super().__init__(parent, text=text, bg=bg, fg=fg, font=font, padx=padx, pady=pady, cursor="hand2",
-                         highlightthickness=1 if border else 0,
-                         highlightbackground=border or bg, highlightcolor=border or bg)
-        self.command, self.enabled = command, True
-        self._bg, self._fg = bg, fg
-        self._disabled_bg, self._hover_bg = disabled_bg or bg, hover_bg or bg
-        self.bind("<Button-1>", lambda e: self.enabled and self.command())
-        self.bind("<Enter>", lambda e: self.enabled and self.config(bg=self._hover_bg))
-        self.bind("<Leave>", lambda e: self.enabled and self.config(bg=self._bg))
+
+def arabic_font():
+    return font_family("Sakkal Majalla", "Arabic Typesetting", "Segoe UI")
+
+
+def hex_rgb(h, a=255):
+    h = h.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), a)
+
+
+def rounded(w, h, fill, outline=None, radius=None, width=1, ss=4):
+    """Anti-aliased rounded rectangle (RGBA) - drawn big, then scaled down."""
+    radius = h // 2 if radius is None else radius
+    img = Image.new("RGBA", (w * ss, h * ss), (0, 0, 0, 0))
+    ImageDraw.Draw(img).rounded_rectangle(
+        (0, 0, w * ss - 1, h * ss - 1), radius * ss, fill=fill,
+        outline=outline, width=max(1, width * ss) if outline else 0)
+    return img.resize((w, h), Image.LANCZOS)
+
+
+def gradient(w, h, inner="#14392f", outer="#030d0a"):
+    """Soft radial gradient (centre a little above the middle)."""
+    sw, sh = 160, 90
+    small = Image.new("RGB", (sw, sh))
+    a, b = hex_rgb(inner)[:3], hex_rgb(outer)[:3]
+    px = small.load()
+    for y in range(sh):
+        for x in range(sw):
+            d = min(1.0, (((x / sw - .5) * 1.6) ** 2 + ((y / sh - .32) * 1.3) ** 2) ** .5 / .85)
+            px[x, y] = tuple(int(a[i] + (b[i] - a[i]) * d) for i in range(3))
+    return small.resize((w, h), Image.BICUBIC).filter(ImageFilter.GaussianBlur(2)).convert("RGBA")
+
+
+def lock_background(x, y, w, h, transparency, shot=None):
+    """Gradient, or a blurred + dimmed picture of what was on screen (see-through)."""
+    bg = gradient(w, h)
+    t = max(0, min(80, int(transparency or 0)))
+    if t and shot is not None:
+        try:
+            part = shot.crop((x - shot.info.get("ox", 0), y - shot.info.get("oy", 0),
+                              x - shot.info.get("ox", 0) + w, y - shot.info.get("oy", 0) + h)).convert("RGB")
+            part = ImageEnhance.Brightness(part.filter(ImageFilter.GaussianBlur(3))).enhance(0.6).convert("RGBA")
+            bg = Image.blend(bg, part, t / 100)
+        except Exception:
+            pass
+    return bg
+
+
+def grab_screen():
+    """Picture of all monitors, remembering where the virtual desktop starts."""
+    try:
+        shot = ImageGrab.grab(all_screens=True)
+        mons = monitors()
+        shot.info["ox"] = min(m[0] for m in mons)
+        shot.info["oy"] = min(m[1] for m in mons)
+        return shot
+    except Exception:
+        return None
+
+
+def dark_title_bar(win):
+    try:
+        hwnd = hwnd_of(win)
+        on = ctypes.c_int(1)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(on), 4)  # immersive dark mode
+    except Exception:
+        pass
+
+
+BUTTON_STYLES = {
+    #            fill        hover       outline      text       disabled fill / text
+    "primary": (GREEN,      "#27a96f",  None,        FG,        ("#22352f", "#6f857e")),
+    "danger":  (RED,        "#c2564c",  None,        FG,        ("#3a2523", "#9a7a77")),
+    "outline": ((0, 0, 0, 0), (232, 166, 160, 28), "#a5524b", "#f0b2ab", None),
+    "ghost":   ((0, 0, 0, 0), (185, 201, 195, 22), "#3e5a51", MUTED, None),
+}
+
+
+class CButton:
+    """Rounded, anti-aliased button drawn on a Canvas."""
+
+    def __init__(self, canvas, x, y, w, h, text, command, style="primary", size=13, bold=True, tags=()):
+        fill, hover, outline, fg, disabled = BUTTON_STYLES[style]
+        to_rgba = lambda c: hex_rgb(c) if isinstance(c, str) else c  # noqa: E731
+        self.c, self.command, self.enabled, self.fg = canvas, command, True, fg
+        self.disabled_fg = disabled[1] if disabled else "#6f857e"
+        self.imgs = {
+            "normal": ImageTk.PhotoImage(rounded(w, h, to_rgba(fill), outline and to_rgba(outline))),
+            "hover": ImageTk.PhotoImage(rounded(w, h, to_rgba(hover), outline and to_rgba(outline))),
+            "disabled": ImageTk.PhotoImage(rounded(w, h, to_rgba(disabled[0] if disabled else fill),
+                                                   outline and to_rgba(outline))),
+        }
+        self.img = canvas.create_image(x, y, image=self.imgs["normal"], tags=tags)
+        self.txt = canvas.create_text(x, y, text=text, fill=fg, tags=tags,
+                                      font=(ui_font(), size, "bold" if bold else "normal"))
+        for item in (self.img, self.txt):
+            canvas.tag_bind(item, "<Button-1>", lambda e: self.enabled and self.command())
+            canvas.tag_bind(item, "<Enter>", lambda e: self._hover(True))
+            canvas.tag_bind(item, "<Leave>", lambda e: self._hover(False))
+
+    def _hover(self, on):
+        if not self.enabled:
+            return
+        self.c.itemconfigure(self.img, image=self.imgs["hover" if on else "normal"])
+        self.c.config(cursor="hand2" if on else "")
 
     def set_enabled(self, on):
         if on == self.enabled:
             return
         self.enabled = on
-        self.config(bg=self._bg if on else self._disabled_bg, fg=self._fg if on else "#7d8f89",
-                    cursor="hand2" if on else "arrow")
+        self.c.itemconfigure(self.img, image=self.imgs["normal" if on else "disabled"])
+        self.c.itemconfigure(self.txt, fill=self.fg if on else self.disabled_fg)
+        if not on:
+            self.c.config(cursor="")
+
+
+def px(pt, s=1.0):
+    """Font size in pixels (negative = pixels in Tk), scaled with the screen."""
+    return -max(9, int(pt * 1.333 * s))
+
+
+def shadow_text(canvas, x, y, text, font, fill, tags=(), width=0, shadow=True):
+    """Text with a soft dark shadow so it stays readable on any background."""
+    ids = []
+    if shadow:
+        for dx, dy in ((0, 2), (1, 1)):
+            ids.append(canvas.create_text(x + dx, y + dy, text=text, font=font, fill="#020806",
+                                          width=width or 0, justify="center", tags=tags))
+    ids.append(canvas.create_text(x, y, text=text, font=font, fill=fill, width=width or 0,
+                                  justify="center", tags=tags))
+    return ids
 
 
 class LockScreen:
@@ -533,82 +655,110 @@ class LockScreen:
 
     def __init__(self, app, prayer, delay_seconds, on_done, iqamah=None, missed_adhan=None):
         self.app, self.on_done, self.finished = app, on_done, False
-        self.unlock_at = dt.datetime.now() + dt.timedelta(seconds=max(0, delay_seconds))
+        self.start = dt.datetime.now()
+        self.unlock_at = self.start + dt.timedelta(seconds=max(0, delay_seconds))
+        self.total = max(1, delay_seconds)
+        t = (app.cfg or {}).get("lock_transparency", 0)
+        shot = grab_screen() if t else None  # taken before our windows appear
         mons = monitors()
-        self.windows = []
+        self.windows, self.images = [], []
+        UI, AR = ui_font(), arabic_font()
         for i, (x, y, w, h) in enumerate(mons):
-            win = tk.Toplevel(app.root, bg=BG)
+            win = tk.Toplevel(app.root, bg="#030d0a")
             win.overrideredirect(True)
             win.geometry(f"{w}x{h}{x:+d}{y:+d}")
             win.attributes("-topmost", True)
             win.protocol("WM_DELETE_WINDOW", lambda: None)
+            cv = tk.Canvas(win, width=w, height=h, highlightthickness=0, bd=0, bg="#030d0a")
+            cv.pack(fill="both", expand=True)
+            bg = lock_background(x, y, w, h, t, shot)
+            s = max(0.6, min(2.0, h / 900, w / 1250))
+            cx, cy = w // 2, h // 2
+            if i == 0:
+                pw, ph = int(min(920 * s, w * .74)), int(600 * s)
+                self.W = w
+                panel = rounded(pw, ph, (5, 20, 16, 165 if t else 90), (232, 217, 168, 45), radius=int(28 * s))
+                bg.alpha_composite(panel, (cx - pw // 2, cy - ph // 2 + int(18 * s)))
+            photo = ImageTk.PhotoImage(bg)
+            self.images.append(photo)
+            cv.create_image(0, 0, image=photo, anchor="nw")
             self.windows.append(win)
-            if i:
-                box = tk.Frame(win, bg=BG)
-                box.place(relx=.5, rely=.5, anchor="center")
-                label(box, f"صلاة {core.ARABIC.get(prayer, '')}", 40, GOLD, bold=True).pack()
-                label(box, f"It's time for {prayer}", 26, bold=True).pack(pady=(16, 0))
-        t = max(0, min(80, int((app.cfg or {}).get("lock_transparency", 0) or 0)))
-        if t:
-            for w in self.windows:
-                w.attributes("-alpha", 1 - t / 100)  # see what you left the PC on
-        self.main = self.windows[0]
-        wrap = int(mons[0][2] * 0.7)
+            if i:  # other monitors: just the reminder
+                shadow_text(cv, cx, cy - 40 * s, f"صلاة {core.ARABIC.get(prayer, '')}", (AR, px(64, s), "bold"), GOLD)
+                shadow_text(cv, cx, cy + 40 * s, f"It's time for {prayer}", (UI, px(26, s), "bold"), FG)
+                continue
+            self.cv, self.s, self.cx, self.cy = cv, s, cx, cy
 
-        self.page_main = tk.Frame(self.main, bg=BG)
-        self.page_main.place(relx=.5, rely=.5, anchor="center")
-        label(self.page_main, f"صلاة {core.ARABIC.get(prayer, '')}", 44, GOLD, bold=True).pack()
+        cv, s, cx, cy = self.cv, self.s, self.cx, self.cy
+        Y = lambda off: cy + int(off * s)  # noqa: E731
+        M = ("main",)
+        wrap = int(min(860 * s, self.W * .66))
+        shadow_text(cv, cx, Y(-248), "P R A Y E R   L O C K", (UI, px(10, s), "bold"), "#8fb3a7", M, shadow=False)
+        shadow_text(cv, cx, Y(-178), f"صلاة {core.ARABIC.get(prayer, '')}", (AR, px(66, s), "bold"), GOLD, M)
         title = (f"Did you pray {prayer}?" if missed_adhan else
-                 f"It's time for {prayer} — Iqamah at {fmt(iqamah)}" if iqamah else f"It's time for {prayer}")
-        label(self.page_main, title, 28, bold=True).pack(pady=(6, 0))
-        sub = (f"Your PC was asleep/off when {prayer} came in at {fmt(missed_adhan)}. "
+                 f"It's time for {prayer}" + (f"  ·  Iqamah {fmt(iqamah)}" if iqamah else ""))
+        shadow_text(cv, cx, Y(-104), title, (UI, px(27, s), "bold"), FG, M)
+        sub = (f"Your PC was asleep or off when {prayer} came in at {fmt(missed_adhan)}. "
                "If you haven't prayed yet, go pray now, then confirm." if missed_adhan else
-               "Get up, make wudu and pray. The PC will unlock after you confirm.")
-        label(self.page_main, sub, 14, MUTED, wrap=wrap).pack(pady=(12, 0))
-        self.clock = label(self.page_main, "", 15, GOLD)
-        self.clock.pack(pady=(10, 0))
-        label(self.page_main, "“Indeed, prayer has been decreed upon the believers a decree of specified times.”"
-              " — An-Nisa 4:103", 12, "#8fb3a7", italic=True, wrap=wrap).pack(pady=(10, 26))
-        self.prayed = FlatButton(self.page_main, "I prayed", lambda: self.finish("prayed"), GREEN, FG,
-                                 "{Segoe UI} 18 bold", padx=40, pady=12, disabled_bg="#2b3d37", hover_bg="#26a56d")
-        self.prayed.pack()
-        FlatButton(self.page_main, "I have an emergency / excuse", self.show_emergency, BG, "#e7a6a0",
-                   "{Segoe UI} 12", padx=22, pady=8, border="#7a3f3a", hover_bg="#13302a").pack(pady=(14, 0))
-        FlatButton(self.page_main, "Close all apps", self.close_apps, BG, MUTED, "{Segoe UI} 11",
-                   padx=18, pady=6, border="#3e5a51", hover_bg="#13302a").pack(pady=(10, 0))
-        self.close_status = label(self.page_main, "", 11, MUTED)
-        self.close_status.pack(pady=(6, 0))
+               "Get up, make wudu and pray. The PC unlocks after you confirm.")
+        shadow_text(cv, cx, Y(-56), sub, (UI, px(14, s)), MUTED, M, width=wrap)
+        self.clock = shadow_text(cv, cx, Y(-6), "", (UI, px(15, s), "bold"), GOLD, M)
+        shadow_text(cv, cx, Y(36), "“Indeed, prayer has been decreed upon the believers a decree of specified "
+                    "times.”  — An-Nisa 4:103", (UI, px(11, s), "italic"), "#8fb3a7", M, width=wrap)
+        bw = int(270 * s)
+        self.prayed = CButton(cv, cx, Y(104), bw, int(58 * s), "I prayed", lambda: self.finish("prayed"),
+                              "primary", px(17, s), tags=M)
+        # progress bar until "I prayed" unlocks
+        self.bar_w = bw - int(30 * s)
+        bar_y = Y(146)
+        cv.create_image(cx, bar_y, image=self._keep(rounded(self.bar_w, 6, (255, 255, 255, 30))), tags=M)
+        self.bar_full = rounded(self.bar_w, 6, hex_rgb(GOLD, 220))
+        self.bar = cv.create_image(cx - self.bar_w // 2, bar_y, anchor="w", tags=M)
+        CButton(cv, cx, Y(194), int(330 * s), int(44 * s), "I have an emergency / excuse", self.show_emergency,
+                "outline", px(12, s), bold=False, tags=M)
+        CButton(cv, cx, Y(246), int(190 * s), int(36 * s), "Close all apps", self.close_apps,
+                "ghost", px(11, s), bold=False, tags=M)
+        self.close_status = shadow_text(cv, cx, Y(282), "", (UI, px(11, s)), MUTED, M)
 
-        self.page_emerg = tk.Frame(self.main, bg=BG)
-        label(self.page_emerg, "Emergency / Excuse", 28, bold=True).pack()
-        label(self.page_emerg, "Allah knows what is in your heart. What is the reason? (optional)", 14, MUTED
-              ).pack(pady=(12, 10))
-        self.reason = tk.Entry(self.page_emerg, font="{Segoe UI} 14", width=44, relief="flat")
-        self.reason.pack(ipady=6)
-        label(self.page_emerg, "Don't forget to pray as soon as you are able — you'll get a reminder.", 13, MUTED
-              ).pack(pady=(12, 16))
-        row = tk.Frame(self.page_emerg, bg=BG)
-        row.pack()
-        FlatButton(row, "Back", self.show_main, BG, MUTED, "{Segoe UI} 12", padx=24, pady=8,
-                   border="#3e5a51", hover_bg="#13302a").pack(side="left", padx=8)
-        FlatButton(row, "Confirm emergency / excuse", lambda: self.finish("emergency", self.reason.get()), RED, FG,
-                   "{Segoe UI} 13", padx=24, pady=9, hover_bg="#bf544b").pack(side="left", padx=8)
-
+        E = ("emerg",)
+        shadow_text(cv, cx, Y(-150), "Emergency / Excuse", (UI, px(28, s), "bold"), FG, E)
+        shadow_text(cv, cx, Y(-100), "Allah knows what is in your heart. What is the reason? (optional)",
+                    (UI, px(14, s)), MUTED, E, width=wrap)
+        self.reason = tk.Entry(cv, font=(UI, px(14, s)), width=40, relief="flat", bg=FIELD, fg=FG,
+                               insertbackground=FG, highlightthickness=1, highlightbackground=LINE,
+                               highlightcolor=GOLD)
+        cv.create_window(cx, Y(-40), window=self.reason, tags=E, height=int(44 * s), width=int(520 * s))
+        shadow_text(cv, cx, Y(16), "Don't forget to pray as soon as you are able — you'll get a reminder.",
+                    (UI, px(13, s)), MUTED, E, width=wrap)
+        CButton(cv, cx - int(170 * s), Y(90), int(130 * s), int(48 * s), "Back", self.show_main,
+                "ghost", px(12, s), bold=False, tags=E)
+        CButton(cv, cx + int(80 * s), Y(90), int(300 * s), int(48 * s), "Confirm emergency / excuse",
+                lambda: self.finish("emergency", self.reason.get()), "danger", px(13, s), tags=E)
+        cv.itemconfigure("emerg", state="hidden")
         self.tick()
+
+    def _keep(self, img):
+        p = ImageTk.PhotoImage(img)
+        self.images.append(p)
+        return p
+
+    def _set_text(self, ids, text):
+        for i in ids:
+            self.cv.itemconfigure(i, text=text)
 
     def close_apps(self):
         n = close_all_apps()
-        self.close_status.config(text=f"Closed {n} window{'' if n == 1 else 's'}. Apps with unsaved work may ask "
-                                      "you after you unlock." if n else "No open apps to close.")
+        self._set_text(self.close_status, f"Closed {n} window{'' if n == 1 else 's'}. Apps with unsaved work may "
+                       "ask you after you unlock." if n else "No open apps to close.")
 
     def show_emergency(self):
-        self.page_main.place_forget()
-        self.page_emerg.place(relx=.5, rely=.5, anchor="center")
+        self.cv.itemconfigure("main", state="hidden")
+        self.cv.itemconfigure("emerg", state="normal")
         self.reason.focus_force()
 
     def show_main(self):
-        self.page_emerg.place_forget()
-        self.page_main.place(relx=.5, rely=.5, anchor="center")
+        self.cv.itemconfigure("emerg", state="hidden")
+        self.cv.itemconfigure("main", state="normal")
 
     def tick(self):
         if self.finished:
@@ -616,17 +766,26 @@ class LockScreen:
         now = dt.datetime.now()
         left = int((self.unlock_at - now).total_seconds())
         if left > 0:
-            self.clock.config(text=f"{fmt(now)}   ·   button unlocks in {left // 60}:{left % 60:02d}")
+            self._set_text(self.clock, f"{fmt(now)}   ·   I prayed unlocks in {left // 60}:{left % 60:02d}")
             self.prayed.set_enabled(False)
         else:
-            self.clock.config(text=fmt(now))
+            self._set_text(self.clock, fmt(now))
             self.prayed.set_enabled(True)
+        done = 1 - max(0, left) / self.total
+        wpx = max(1, int(self.bar_w * done))
+        self._bar = ImageTk.PhotoImage(self.bar_full.crop((0, 0, wpx, 6)))
+        self.cv.itemconfigure(self.bar, image=self._bar)
+        show_taskbar(False)
         for w in self.windows:
             w.attributes("-topmost", True)
             w.lift()
         if user32.GetForegroundWindow() not in [hwnd_of(w) for w in self.windows]:
             force_foreground(self.main)
         self.app.root.after(700, self.tick)
+
+    @property
+    def main(self):
+        return self.windows[0]
 
     def finish(self, result, text=""):
         if self.finished:
@@ -637,32 +796,55 @@ class LockScreen:
         self.on_done(result, text)
 
 
-class AdhanPopup:
-    """Small always-on-top card in the corner with a Stop Adhan button."""
+class Card:
+    """Small rounded, always-on-top card in the bottom-right corner."""
+    KEY = "#010203"  # this colour is made transparent -> rounded corners
 
-    def __init__(self, app, title, body, watch=True):
+    def __init__(self, app, w=400, h=170):
         self.app = app
-        x, y, w, h = monitors()[0]
-        self.win = tk.Toplevel(app.root, bg="#12302a")
+        k = self.k = max(1.0, app.root.winfo_fpixels("1i") / 96)  # Windows display scaling
+        w, h = int(w * k), int(h * k)
+        x, y, mw, mh = monitors()[0]
+        self.win = tk.Toplevel(app.root, bg=self.KEY)
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
-        pw, ph = 380, 150
-        self.win.geometry(f"{pw}x{ph}{x + w - pw - 24:+d}{y + h - ph - 70:+d}")
-        tk.Label(self.win, text=title, bg="#12302a", fg=GOLD, font="{Segoe UI} 14 bold").pack(pady=(14, 2))
-        tk.Label(self.win, text=body, bg="#12302a", fg=MUTED, font="{Segoe UI} 10", wraplength=pw - 30).pack()
-        FlatButton(self.win, "Stop Adhan", self.stop, RED, FG, "{Segoe UI} 11 bold", padx=18, pady=5,
-                   hover_bg="#bf544b").pack(pady=12)
+        self.win.attributes("-transparentcolor", self.KEY)
+        self.win.geometry(f"{w}x{h}{x + mw - w - int(20 * k):+d}{y + mh - h - int(64 * k):+d}")
+        self.cv = tk.Canvas(self.win, width=w, height=h, bg=self.KEY, highlightthickness=0, bd=0)
+        self.cv.pack()
+        self.bg = ImageTk.PhotoImage(rounded(w, h, hex_rgb("#0f2a23", 250), (232, 217, 168, 70), radius=int(18 * k)))
+        self.cv.create_image(0, 0, image=self.bg, anchor="nw")
+        self.w, self.h = w, h
+        x_btn = self.cv.create_text(w - self.p(20), self.p(20), text="✕", fill="#7d968f", font=(ui_font(), 11))
+        self.cv.tag_bind(x_btn, "<Button-1>", lambda e: self.close())
+
+    def p(self, v):
+        return int(v * self.k)
+
+    def header(self, kicker, title, body):
+        UI, cv, p = ui_font(), self.cv, self.p
+        cv.create_text(p(24), p(30), text=kicker, anchor="w", fill="#8fb3a7", font=(UI, 8, "bold"))
+        cv.create_text(p(24), p(58), text=title, anchor="w", fill=GOLD, font=(UI, 14, "bold"))
+        cv.create_text(p(24), p(84), text=body, anchor="nw", fill=MUTED, font=(UI, 10), width=self.w - p(48))
+
+    def close(self):
+        if self.win:
+            self.win.destroy()
+            self.win = None
+
+
+class AdhanPopup(Card):
+    def __init__(self, app, title, body, watch=True):
+        super().__init__(app, 400, 176)
+        p = self.p
+        self.header("ADHAN  ·  الأذان", title, body)
+        CButton(self.cv, self.w - p(92), self.h - p(32), p(140), p(38), "Stop Adhan", self.stop, "danger", 10)
         if watch:
             self.poll()
 
     def stop(self):
         self.app.player.stop()
         self.close()
-
-    def close(self):
-        if self.win:
-            self.win.destroy()
-            self.win = None
 
     def poll(self):
         if not self.win:
@@ -674,72 +856,206 @@ class AdhanPopup:
         self.app.root.after(1000, self.poll)
 
 
+class UpdatePopup(Card):
+    def __init__(self, app, rel):
+        super().__init__(app, 400, 176)
+        p = self.p
+        self.header("UPDATE AVAILABLE", f"Prayer Lock {rel['version']}",
+                    f"You have {core.VERSION}. Your settings and prayer history are kept.")
+        CButton(self.cv, self.w - p(206), self.h - p(32), p(100), p(38), "Later", self.close, "ghost", 10, bold=False)
+        CButton(self.cv, self.w - p(86), self.h - p(32), p(120), p(38), "Update",
+                lambda: (self.close(), app.install_update(rel)), "primary", 10)
+
+
+# ---------------------------------------------------------------- taskbar + updates
+def taskbars():
+    found = []
+
+    def cb(hwnd, _):
+        buf = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, buf, 64)
+        if buf.value in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(cb), 0)
+    return found
+
+
+def show_taskbar(show):
+    """Hide the taskbar(s) while locked so they can't be clicked; always shown again afterwards."""
+    for hwnd in taskbars():
+        user32.ShowWindow(hwnd, 5 if show else 0)  # SW_SHOW / SW_HIDE
+
+
+def download_update(rel):
+    """Download + verify the new PrayerLock.exe. Returns its path, or raises."""
+    import hashlib
+    a = rel["assets"].get("PrayerLock.exe")
+    if not a:
+        raise RuntimeError("this release has no PrayerLock.exe")
+    path = os.path.join(DATA, f"PrayerLock-{rel['version']}.exe")
+    req = urllib.request.Request(a["url"], headers={"User-Agent": "PrayerLock"})
+    h = hashlib.sha256()
+    with urllib.request.urlopen(req, timeout=60) as r, open(path + ".part", "wb") as f:
+        while chunk := r.read(1 << 16):
+            h.update(chunk)
+            f.write(chunk)
+    if a.get("sha256") and h.hexdigest().lower() != a["sha256"].lower():
+        os.remove(path + ".part")
+        raise RuntimeError("the download was corrupted (checksum mismatch)")
+    os.replace(path + ".part", path)
+    return path
+
+
+def swap_and_restart(new_exe):
+    """Small script: wait for us to exit, put the new exe in place, start it."""
+    import subprocess
+    exe = sys.executable
+    bat = os.path.join(DATA, "update.cmd")
+    with open(bat, "w", encoding="utf-8") as f:
+        f.write(f"""@echo off
+chcp 65001 >nul
+:wait
+tasklist /FI "PID eq {os.getpid()}" | find "{os.getpid()}" >nul && (timeout /t 1 /nobreak >nul & goto wait)
+move /Y "{new_exe}" "{exe}" >nul || copy /Y "{new_exe}" "{exe}" >nul
+start "" "{exe}"
+del "%~f0"
+""")
+    subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000)  # CREATE_NO_WINDOW
+
+
+def style_dark(root):
+    """Dark ttk theme matching the lock screen."""
+    st = ttk.Style(root)
+    try:
+        st.theme_use("clam")
+    except tk.TclError:
+        pass
+    UI = ui_font()
+    st.configure(".", background=PANEL, foreground=FG, fieldbackground=FIELD, bordercolor=LINE,
+                 lightcolor=PANEL, darkcolor=PANEL, troughcolor=FIELD, focuscolor=GOLD,
+                 selectbackground=GREEN, selectforeground=FG, insertcolor=FG, font=(UI, 10))
+    st.configure("TFrame", background=PANEL)
+    st.configure("TLabel", background=PANEL, foreground=FG)
+    st.configure("Muted.TLabel", foreground="#8fb3a7")
+    st.configure("Head.TLabel", foreground=GOLD, font=(UI, 11, "bold"))
+    st.configure("Title.TLabel", foreground=FG, font=(UI, 18, "bold"))
+    st.configure("TEntry", padding=6, fieldbackground=FIELD, foreground=FG, insertcolor=FG)
+    st.map("TEntry", bordercolor=[("focus", GOLD)], lightcolor=[("focus", GOLD)])
+    for w in ("TCombobox", "TSpinbox"):
+        st.configure(w, padding=4, fieldbackground=FIELD, background=FIELD, foreground=FG, arrowcolor=GOLD,
+                     arrowsize=13, insertcolor=FG)
+        st.map(w, fieldbackground=[("readonly", FIELD)], foreground=[("readonly", FG)],
+               background=[("active", "#163a31")], bordercolor=[("focus", GOLD)])
+    root.option_add("*TCombobox*Listbox.background", FIELD)
+    root.option_add("*TCombobox*Listbox.foreground", FG)
+    root.option_add("*TCombobox*Listbox.selectBackground", GREEN)
+    root.option_add("*TCombobox*Listbox.font", (UI, 10))
+    for w in ("TRadiobutton", "TCheckbutton"):
+        st.configure(w, background=PANEL, foreground=FG, indicatorbackground=FIELD, indicatorforeground=GOLD,
+                     indicatormargin=4, padding=2)
+        st.map(w, background=[("active", PANEL)], indicatorbackground=[("selected", GREEN)])
+    st.configure("TButton", padding=(14, 7), background="#173a31", foreground=FG, borderwidth=0)
+    st.map("TButton", background=[("active", "#1f4a3f")])
+    st.configure("Accent.TButton", padding=(22, 8), background=GREEN, foreground=FG, font=(UI, 10, "bold"))
+    st.map("Accent.TButton", background=[("active", "#27a96f")])
+    st.configure("Horizontal.TScale", background=GOLD, troughcolor=FIELD, bordercolor=LINE,
+                 lightcolor=GOLD, darkcolor=GOLD)
+
+
 class SetupWindow:
-    """City / method / iqamah settings. Shown on first run and from the tray."""
+    """City / method / iqamah / lock settings. Shown on first run and from the tray."""
 
     def __init__(self, app, first_run=False, on_saved=None):
         self.app, self.on_saved, self.first_run = app, on_saved, first_run
         c = load_cfg() or dict(DEFAULT_CONFIG)
         self.cfg, self.results, self.picked = c, [], None
-        w = self.win = tk.Toplevel(app.root)
+        style_dark(app.root)
+        UI = ui_font()
+        w = self.win = tk.Toplevel(app.root, bg=PANEL)
         w.title("Prayer Lock — Settings")
         w.resizable(False, False)
         w.attributes("-topmost", True)
-        pad = {"padx": 14, "pady": 4}
-        f = ttk.Frame(w, padding=14)
+        f = ttk.Frame(w, padding=(26, 22, 26, 22))
         f.pack(fill="both", expand=True)
-        ttk.Label(f, text="🕌 Prayer Lock", font="{Segoe UI} 16 bold").grid(row=0, column=0, columnspan=4, sticky="w")
-        ttk.Label(f, text="1. Your city").grid(row=1, column=0, sticky="w", pady=(12, 2))
-        self.q = ttk.Entry(f, width=34)
+        f.columnconfigure(0, weight=1)
+
+        head = ttk.Frame(f)
+        head.grid(row=0, column=0, columnspan=4, sticky="we")
+        self._logo = ImageTk.PhotoImage(make_icon_image(40))
+        ttk.Label(head, image=self._logo).pack(side="left")
+        tt = ttk.Frame(head)
+        tt.pack(side="left", padx=12)
+        ttk.Label(tt, text="Prayer Lock", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(tt, text=f"Settings  ·  version {core.VERSION}", style="Muted.TLabel").pack(anchor="w")
+
+        def section(row, text):
+            ttk.Label(f, text=text, style="Head.TLabel").grid(row=row, column=0, columnspan=4, sticky="w",
+                                                              pady=(18, 6))
+
+        section(1, "📍  Your city")
+        self.q = ttk.Entry(f, width=38, font=(UI, 10))
         self.q.grid(row=2, column=0, columnspan=3, sticky="we")
         self.q.insert(0, c.get("city", "").split(",")[0])
         self.q.bind("<Return>", lambda e: self.search())
-        ttk.Button(f, text="Search", command=self.search).grid(row=2, column=3, sticky="e", padx=(6, 0))
-        self.lb = tk.Listbox(f, height=5, width=56, exportselection=False)
-        self.lb.grid(row=3, column=0, columnspan=4, sticky="we", pady=4)
+        ttk.Button(f, text="Search", command=self.search).grid(row=2, column=3, sticky="e", padx=(8, 0))
+        self.lb = tk.Listbox(f, height=4, width=56, exportselection=False, bg=FIELD, fg=FG, relief="flat",
+                             highlightthickness=1, highlightbackground=LINE, highlightcolor=GOLD,
+                             selectbackground=GREEN, selectforeground=FG, font=(UI, 10), activestyle="none")
+        self.lb.grid(row=3, column=0, columnspan=4, sticky="we", pady=(8, 4))
         self.lb.bind("<<ListboxSelect>>", self.pick)
-        self.place_lbl = ttk.Label(f, text=f"Current: {c['city']}" if c.get("city") else "Search for your city above.",
-                                   foreground="#555")
+        self.place_lbl = ttk.Label(f, text=f"Current: {c['city']}" if c.get("city") else
+                                   "Type your city and press Search.", style="Muted.TLabel")
         self.place_lbl.grid(row=4, column=0, columnspan=4, sticky="w")
 
-        ttk.Label(f, text="2. Calculation method").grid(row=5, column=0, sticky="w", pady=(12, 2))
-        self.method = ttk.Combobox(f, values=list(core.METHODS), state="readonly", width=30)
+        section(5, "🧭  Calculation method")
+        self.method = ttk.Combobox(f, values=list(core.METHODS), state="readonly", width=34, font=(UI, 10))
         self.method.set(c.get("method", "Muslim World League"))
         self.method.grid(row=6, column=0, columnspan=4, sticky="w")
-
-        ttk.Label(f, text="3. Asr").grid(row=7, column=0, sticky="w", pady=(12, 2))
         self.asr = tk.StringVar(value=c.get("asr_method", "Standard"))
-        ttk.Radiobutton(f, text="Standard (Shafi'i, Maliki, Hanbali)", variable=self.asr, value="Standard"
-                        ).grid(row=8, column=0, columnspan=2, sticky="w")
-        ttk.Radiobutton(f, text="Hanafi", variable=self.asr, value="Hanafi").grid(row=8, column=2, sticky="w")
+        r = ttk.Frame(f)
+        r.grid(row=7, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        ttk.Label(r, text="Asr:", style="Muted.TLabel").pack(side="left", padx=(0, 8))
+        ttk.Radiobutton(r, text="Standard (Shafi'i, Maliki, Hanbali)", variable=self.asr, value="Standard"
+                        ).pack(side="left")
+        ttk.Radiobutton(r, text="Hanafi", variable=self.asr, value="Hanafi").pack(side="left", padx=(12, 0))
 
-        ttk.Label(f, text="4. Minutes between adhan and iqamah").grid(row=9, column=0, sticky="w", pady=(12, 2))
+        section(8, "🕌  Minutes from adhan to iqamah")
         grid = ttk.Frame(f)
-        grid.grid(row=10, column=0, columnspan=4, sticky="w")
+        grid.grid(row=9, column=0, columnspan=4, sticky="w")
         self.iq = {}
         for i, p in enumerate(core.PRAYERS):
-            ttk.Label(grid, text=p).grid(row=0, column=i, padx=4)
-            sb = ttk.Spinbox(grid, from_=0, to=90, width=5)
+            ttk.Label(grid, text=p, style="Muted.TLabel").grid(row=0, column=i, padx=(0, 14), sticky="w")
+            sb = ttk.Spinbox(grid, from_=0, to=90, width=4, font=(UI, 10))
             sb.set(c["iqamah_minutes"].get(p, 20))
-            sb.grid(row=1, column=i, padx=4)
+            sb.grid(row=1, column=i, padx=(0, 14), pady=(2, 0), sticky="w")
             self.iq[p] = sb
 
-        ttk.Label(f, text="5. Lock screen see-through").grid(row=13, column=0, sticky="w", pady=(12, 2))
+        section(10, "🔒  Lock screen")
+        tr = ttk.Frame(f)
+        tr.grid(row=11, column=0, columnspan=4, sticky="we")
+        ttk.Label(tr, text="See-through:", style="Muted.TLabel").pack(side="left")
         self.trans = tk.IntVar(value=int(c.get("lock_transparency", 0) or 0))
-        self.trans_lbl = ttk.Label(f, width=22)
-        ttk.Scale(f, from_=0, to=80, variable=self.trans, length=220,
-                  command=lambda v: self._trans_text()).grid(row=14, column=0, columnspan=3, sticky="w")
-        self.trans_lbl.grid(row=14, column=3, sticky="w")
+        ttk.Scale(tr, from_=0, to=80, variable=self.trans, length=200,
+                  command=lambda v: self._trans_text()).pack(side="left", padx=10)
+        self.trans_lbl = ttk.Label(tr, width=18)
+        self.trans_lbl.pack(side="left")
         self._trans_text()
 
         self.auto = tk.BooleanVar(value=get_autostart() or first_run)
+        self.upd = tk.BooleanVar(value=c.get("check_updates", True) is not False)
         ttk.Checkbutton(f, text="Start Prayer Lock when Windows starts", variable=self.auto
-                        ).grid(row=15, column=0, columnspan=4, sticky="w", pady=(14, 0))
-        ttk.Button(f, text="Save", command=self.save).grid(row=16, column=3, sticky="e", pady=(14, 0))
-        if not first_run:
-            w.protocol("WM_DELETE_WINDOW", w.destroy)
-        else:
-            w.protocol("WM_DELETE_WINDOW", self.cancel_first_run)
+                        ).grid(row=12, column=0, columnspan=4, sticky="w", pady=(16, 0))
+        ttk.Checkbutton(f, text="Tell me when there's a new version", variable=self.upd
+                        ).grid(row=13, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        ttk.Button(f, text="Save", style="Accent.TButton", command=self.save
+                   ).grid(row=14, column=3, sticky="e", pady=(18, 0))
+        w.protocol("WM_DELETE_WINDOW", self.cancel_first_run if first_run else w.destroy)
+        w.update_idletasks()
+        dark_title_bar(w)
+        mx, my, mw, mh = monitors()[0]
+        w.geometry(f"+{mx + (mw - w.winfo_width()) // 2}+{my + max(0, (mh - w.winfo_height()) // 2 - 20)}")
         self.q.focus_force()
 
     def _trans_text(self):
@@ -761,9 +1077,9 @@ class SetupWindow:
             return
         self.lb.delete(0, "end")
         for r in self.results:
-            self.lb.insert("end", r["name"])
+            self.lb.insert("end", "  " + r["name"])
         if not self.results:
-            self.lb.insert("end", "No matches — try another spelling")
+            self.lb.insert("end", "  No matches — try another spelling")
         else:
             self.lb.selection_set(0)
             self.pick()
@@ -774,8 +1090,7 @@ class SetupWindow:
             return
         self.picked = self.results[sel[0]]
         self.place_lbl.config(text=f"Selected: {self.picked['name']}")
-        suggested = COUNTRY_METHOD.get(self.picked["cc"].upper(), "Muslim World League")
-        self.method.set(suggested)
+        self.method.set(COUNTRY_METHOD.get(self.picked["cc"].upper(), "Muslim World League"))
 
     def save(self):
         c = self.cfg
@@ -787,6 +1102,7 @@ class SetupWindow:
         c["method"] = self.method.get()
         c["asr_method"] = self.asr.get()
         c["lock_transparency"] = int(float(self.trans.get()))
+        c["check_updates"] = bool(self.upd.get())
         try:
             c["iqamah_minutes"] = {p: int(sb.get()) for p, sb in self.iq.items()}
         except ValueError:
@@ -832,6 +1148,8 @@ class Tray:
             M("Reopen last prayer screen", lambda: send(("redo",))),
             M("Test the lock screen", lambda: send(("test",))),
             M("Prayer history", lambda: send(("history",))),
+            M("Check for updates", lambda: send(("update",))),
+            M(f"Version {core.VERSION}", None, enabled=False),
         ))
 
     def start(self):
@@ -896,6 +1214,7 @@ class App:
             self.tray.notify(title, body)
 
     def quit(self):
+        show_taskbar(True)
         self.player.stop()
         self.blocker.stop()
         if self.tray:
@@ -914,6 +1233,7 @@ class App:
     def start(self):
         self.cfg = load_cfg()
         restore_audio(Volume())  # in case we were closed while locked
+        show_taskbar(True)
         threading.Thread(target=download_audio, daemon=True).start()
         self.state = core.load_state()
         if not os.path.exists(core.STATE_FILE):
@@ -922,6 +1242,55 @@ class App:
         self.tray.start()
         self.check()
         self.pump()
+        self.root.after(90_000, self.daily_update_check)
+
+    # --- updates (always asks first, never while locked)
+    UPDATE_EVERY = dt.timedelta(hours=24)
+
+    def daily_update_check(self):
+        self.root.after(3_600_000, self.daily_update_check)
+        if self.cfg.get("check_updates", True) is False:
+            return
+        last = self.state.get("last_update_check")
+        if last and dt.datetime.now() - dt.datetime.fromisoformat(last) < self.UPDATE_EVERY:
+            return
+        self.state["last_update_check"] = dt.datetime.now().isoformat(timespec="seconds")
+        core.save_state(self.state)
+        self.check_update()
+
+    def check_update(self, manual=False):
+        def work():
+            rel = core.latest_release(15)
+            if rel and core.version_tuple(rel["version"]) > core.version_tuple(core.VERSION):
+                self.events.put(("offer_update", rel))
+            elif manual:
+                self.notify("Prayer Lock", "Couldn't check for updates — are you online?" if rel is None
+                            else f"You're up to date (version {core.VERSION}).")
+        threading.Thread(target=work, daemon=True).start()
+
+    def offer_update(self, rel):
+        if self.lock is not None:  # ask after the prayer screen is answered
+            self.root.after(60_000, lambda: self.offer_update(rel))
+            return
+        if getattr(self, "update_card", None):
+            self.update_card.close()
+        self.update_card = UpdatePopup(self, rel)
+
+    def install_update(self, rel):
+        if not getattr(sys, "frozen", False):
+            self.notify("Prayer Lock", "You're running from source — update with: git pull")
+            return
+        self.notify("Updating Prayer Lock…", f"Downloading version {rel['version']}. It restarts by itself.")
+
+        def work():
+            try:
+                new = download_update(rel)
+            except Exception as e:
+                self.events.put(("update_failed", str(e)))
+                return
+            swap_and_restart(new)
+            self.events.put(("quit",))
+        threading.Thread(target=work, daemon=True).start()
 
     def seed_first_run(self):
         now = dt.datetime.now()
@@ -958,6 +1327,14 @@ class App:
                     self.redo_last()
                 elif ev[0] == "test" and self.lock is None:
                     self.show_lock("Test", 10, "test", test=True)
+                elif ev[0] == "update":
+                    self.check_update(manual=True)
+                elif ev[0] == "offer_update":
+                    self.offer_update(ev[1])
+                elif ev[0] == "quit":
+                    return self.quit()
+                elif ev[0] == "update_failed":
+                    self.notify("Prayer Lock update failed", ev[1])
                 elif ev[0] == "history":
                     if os.path.exists(core.LOG_FILE):
                         os.startfile(core.LOG_FILE)
@@ -1079,11 +1456,14 @@ class App:
         if self.popup:
             self.popup.close()
         self.blocker.start()
+        if getattr(self, "update_card", None):
+            self.update_card.close()
         self.vol = getattr(self, "vol", None) or Volume()
         quiet_for_lock(self.vol)
 
         def on_done(result, text):
             self.blocker.stop()
+            show_taskbar(True)
             restore_audio(self.vol)
             self.lock = None
             if test:
@@ -1103,6 +1483,7 @@ class App:
             self.root.after(2000, self.check)
 
         self.lock = LockScreen(self, prayer, delay, on_done, iqamah, missed_adhan)
+        show_taskbar(False)
 
 
 # ---------------------------------------------------------------- self-test (used by the GitHub build)
@@ -1178,10 +1559,12 @@ def selftest(out):
         seq = []
         now = dt.datetime.now()
         seq.append(lambda: app.show_lock("Asr", 569, "x", iqamah=now + dt.timedelta(minutes=5), test=True))
+        seq.append(lambda: step("taskbar_hidden", not any(user32.IsWindowVisible(h) for h in taskbars())))
         seq.append(lambda: grab("lock.png"))
         seq.append(lambda: app.lock.show_emergency())
         seq.append(lambda: grab("emergency.png"))
         seq.append(lambda: app.lock.finish("prayed"))
+        seq.append(lambda: step("taskbar_back", all(user32.IsWindowVisible(h) for h in taskbars())))
         seq.append(lambda: app.show_lock("Dhuhr", 0, "x", iqamah=now, missed_adhan=now - dt.timedelta(hours=1),
                                          test=True))
         seq.append(lambda: grab("missed.png"))
@@ -1196,6 +1579,9 @@ def selftest(out):
             app, "Adhan — Asr (العصر)", "Iqamah at 3:38 PM. The PC will lock at 3:33 PM.", watch=False)))
         seq.append(lambda: grab("adhan_popup.png"))
         seq.append(lambda: app.popup.close())
+        seq.append(lambda: app.offer_update({"version": "9.9.9", "assets": {}}))
+        seq.append(lambda: grab("update_popup.png"))
+        seq.append(lambda: app.update_card.close())
         seq.append(lambda: SetupWindow(app))
         seq.append(lambda: grab("settings.png"))
 

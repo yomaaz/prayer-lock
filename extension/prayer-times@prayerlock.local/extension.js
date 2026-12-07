@@ -99,6 +99,7 @@ export default class PrayerTimesExtension extends Extension {
         this._button.menu.addAction('Stop Adhan', () => run(['python3', APP, 'stop-adhan']));
         this._button.menu.addAction('Reopen last prayer screen', () => run(['python3', APP, 'redo']));
         this._button.menu.addAction('Edit settings', () => run(['xdg-open', CONFIG]));
+        this._button.menu.addAction('Check for updates', () => run(['python3', APP, 'check-update']));
         this._button.menu.addAction('Prayer history', () => run(['xdg-open', HISTORY]));
         this._button.menu.connect('open-state-changed', (_m, open) => { if (open) this._update(); });
 
