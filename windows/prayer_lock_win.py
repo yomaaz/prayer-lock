@@ -99,6 +99,7 @@ kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.LPCWSTR]
 kernel32.CreateMutexW.restype = wt.HANDLE
 kernel32.GetModuleHandleW.restype = wt.HMODULE
 winmm.mciSendStringW.argtypes = [wt.LPCWSTR, wt.LPWSTR, wt.UINT, wt.HANDLE]
+winmm.mciGetErrorStringW.argtypes = [wt.DWORD, wt.LPWSTR, wt.UINT]
 
 
 class KBDLLHOOKSTRUCT(ctypes.Structure):
@@ -199,9 +200,17 @@ class KeyBlocker:
 
 
 # ---------------------------------------------------------------- audio
+MCI_ERRORS = []
+
+
 def mci(cmd):
     buf = ctypes.create_unicode_buffer(256)
     err = winmm.mciSendStringW(cmd, buf, 255, None)
+    if err:
+        msg = ctypes.create_unicode_buffer(256)
+        winmm.mciGetErrorStringW(err, msg, 255)
+        MCI_ERRORS.append(f"{cmd.split()[0]} -> {err}: {msg.value}")
+        del MCI_ERRORS[:-10]
     return err, buf.value
 
 
@@ -322,7 +331,7 @@ def launch_command():
 
 def set_autostart(on):
     import winreg
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
         if on:
             winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, launch_command())
         else:
@@ -939,6 +948,7 @@ def selftest(out):
                                   for n in ADHAN if os.path.exists(os.path.join(DATA, "audio", f"adhan_{n}.mp3"))})
         step("mp3_opens", app.player.play("Dhuhr", dict(cfg, force_system_volume=False)))
         step("mp3_status", mci("status adhan mode")[1])
+        step("mci_errors", list(MCI_ERRORS))
         app.player.stop()
         had = get_autostart()
         set_autostart(True)
