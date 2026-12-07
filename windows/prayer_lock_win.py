@@ -696,6 +696,12 @@ class App:
     def __init__(self):
         self.root = tk.Tk()
         self.root.withdraw()
+        try:
+            from PIL import ImageTk
+            self._icon = ImageTk.PhotoImage(make_icon_image(64))
+            self.root.iconphoto(True, self._icon)  # all our windows use the app icon
+        except Exception:
+            pass
         self.events = queue.Queue()
         self.player = Player()
         self.blocker = KeyBlocker()
@@ -928,6 +934,20 @@ def selftest(out):
         app.blocker.stop()
         step("volume_api", Volume().get() is not None)
         step("mci_ok", mci("open new type waveaudio alias t")[0] == 0 and mci("close t")[0] == 0)
+        download_audio()
+        step("audio_downloaded", {n: os.path.getsize(os.path.join(DATA, "audio", f"adhan_{n}.mp3"))
+                                  for n in ADHAN if os.path.exists(os.path.join(DATA, "audio", f"adhan_{n}.mp3"))})
+        step("mp3_opens", app.player.play("Dhuhr", dict(cfg, force_system_volume=False)))
+        step("mp3_status", mci("status adhan mode")[1])
+        app.player.stop()
+        had = get_autostart()
+        set_autostart(True)
+        step("autostart_set", get_autostart())
+        if not had:
+            set_autostart(False)
+        app.check()
+        step("scheduler_check", bool(app._times) and len(app._stats.get("lines", [])) >= 3)
+        app.root.after_cancel(app._check_job)
 
         def grab(name):
             app.root.update()
