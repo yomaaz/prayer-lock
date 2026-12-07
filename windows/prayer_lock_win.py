@@ -250,10 +250,28 @@ class Volume:
 
 
 class Player:
+    """Plays the adhan with MCI; falls back to Windows Media Player if MCI can't."""
+
     def __init__(self):
         self.open = False
+        self.wmp = None
         self.saved = None
         self.vol = None
+        self.backend = None
+
+    def _play_wmp(self, path, start_ms):
+        try:
+            import comtypes.client
+            self.wmp = self.wmp or comtypes.client.CreateObject("WMPlayer.OCX")
+            self.wmp.settings.volume = 100
+            self.wmp.URL = path
+            self.wmp.controls.play()
+            self.wmp.controls.currentPosition = start_ms / 1000.0
+            self.backend = "wmp"
+            return True
+        except Exception as e:
+            MCI_ERRORS.append(f"wmp -> {e!r}")
+            return False
 
     def play(self, prayer, cfg):
         self.stop()
@@ -266,21 +284,43 @@ class Player:
             self.saved = self.vol.get()
             if self.saved:
                 self.vol.set(max(self.saved[0], cfg.get("adhan_system_volume", 1.0)), False)
-        mci(f'open "{path}" type mpegvideo alias adhan')
-        mci("set adhan time format milliseconds")
-        mci("setaudio adhan volume to 1000")
-        err, _ = mci(f"play adhan from {ADHAN[name][1]}")
-        self.open = err == 0
+        self.open = False
+        if mci(f'open "{path}" type mpegvideo alias adhan')[0] == 0:
+            mci("set adhan time format milliseconds")
+            mci("setaudio adhan volume to 1000")
+            self.open = mci(f"play adhan from {ADHAN[name][1]}")[0] == 0
+            self.backend = "mci" if self.open else None
+            if not self.open:
+                mci("close adhan")
+        if not self.open:
+            self.open = self._play_wmp(path, ADHAN[name][1])
+        if not self.open and self.saved and self.vol:
+            self.vol.set(*self.saved)
+            self.saved = None
         return self.open
 
     def playing(self):
-        return self.open and mci("status adhan mode")[1] == "playing"
+        if not self.open:
+            return False
+        if self.backend == "wmp":
+            try:
+                return self.wmp.playState in (3, 6, 9)  # playing / buffering / transitioning
+            except Exception:
+                return False
+        return mci("status adhan mode")[1] == "playing"
 
     def stop(self):
         if self.open:
-            mci("stop adhan")
-            mci("close adhan")
+            if self.backend == "wmp":
+                try:
+                    self.wmp.controls.stop()
+                except Exception:
+                    pass
+            else:
+                mci("stop adhan")
+                mci("close adhan")
         self.open = False
+        self.backend = None
         if self.saved and self.vol:
             self.vol.set(*self.saved)
         self.saved = None
@@ -947,7 +987,11 @@ def selftest(out):
         step("audio_downloaded", {n: os.path.getsize(os.path.join(DATA, "audio", f"adhan_{n}.mp3"))
                                   for n in ADHAN if os.path.exists(os.path.join(DATA, "audio", f"adhan_{n}.mp3"))})
         step("mp3_opens", app.player.play("Dhuhr", dict(cfg, force_system_volume=False)))
-        step("mp3_status", mci("status adhan mode")[1])
+        app.root.update()
+        import time
+        time.sleep(2)
+        step("audio_backend", app.player.backend)
+        step("mp3_playing_after_2s", app.player.playing())
         step("mci_errors", list(MCI_ERRORS))
         app.player.stop()
         had = get_autostart()

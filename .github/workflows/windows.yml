@@ -33,6 +33,9 @@ jobs:
           --hidden-import pystray._win32 --collect-submodules pycaw --collect-submodules comtypes
           windows/prayer_lock_win.py
 
+      - name: Virtual sound card (so the adhan can really play in the test)
+        uses: LABSN/sound-ci-helpers@v1
+
       - name: Self-test (real UI, screenshots)
         shell: pwsh
         run: |
