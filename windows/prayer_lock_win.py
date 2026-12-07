@@ -227,31 +227,44 @@ def mci(cmd):
 
 
 class Volume:
-    """System speaker volume via pycaw (optional - skipped if unavailable)."""
+    """System speaker volume via pycaw (optional - skipped if unavailable).
 
-    def __init__(self):
-        self.ep = None
+    One shared instance for the whole app (Volume() always returns it): COM
+    objects must be created and released on the main thread, and creating
+    throw-away copies is how double-release crashes happen.
+    """
+    _one = None
+
+    def __new__(cls):
+        if cls._one is None:
+            cls._one = super().__new__(cls)
+            cls._one._setup()
+        return cls._one
+
+    def _setup(self):
+        self.ep = self.meter = None
         try:
-            from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+            from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume, IAudioMeterInformation
+            from comtypes import CLSCTX_ALL
             dev = AudioUtilities.GetSpeakers()
-            ep = getattr(dev, "EndpointVolume", None)
-            if ep is None:
-                from comtypes import CLSCTX_ALL, cast, POINTER
-                ep = cast(dev.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None),
-                          POINTER(IAudioEndpointVolume))
-            self.ep = ep
+            raw = getattr(dev, "_dev", dev)
+            # QueryInterface (not cast) keeps COM reference counts right
+            self.ep = raw.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None).QueryInterface(IAudioEndpointVolume)
+            try:
+                self.meter = raw.Activate(IAudioMeterInformation._iid_, CLSCTX_ALL, None
+                                          ).QueryInterface(IAudioMeterInformation)
+            except Exception:
+                self.meter = None
+            self._dev = raw  # keep the device alive as long as its interfaces
         except Exception:
-            self.ep = None
+            self.ep = self.meter = None
 
     def peak(self):
         """Current output level 0..1 (is anything making sound?)."""
+        if not self.meter:
+            return 0.0
         try:
-            from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
-            from comtypes import CLSCTX_ALL, cast, POINTER
-            dev = AudioUtilities.GetSpeakers()
-            raw = getattr(dev, "_dev", dev)
-            m = cast(raw.Activate(IAudioMeterInformation._iid_, CLSCTX_ALL, None), POINTER(IAudioMeterInformation))
-            return max(m.GetPeakValue() for _ in range(3) if not threading.Event().wait(0.08))
+            return max(self.meter.GetPeakValue() for _ in range(3) if not threading.Event().wait(0.08))
         except Exception:
             return 0.0
 
@@ -1521,12 +1534,16 @@ def selftest(out):
         step("keyboard_hook", app.blocker.start())
         app.blocker.stop()
         step("volume_api", Volume().get() is not None)
+        step("volume_peak_meter", Volume().meter is not None)
         step("mci_ok", mci("open new type waveaudio alias t")[0] == 0 and mci("close t")[0] == 0)
         download_audio()
         step("audio_downloaded", {n: os.path.getsize(os.path.join(DATA, "audio", f"adhan_{n}.mp3"))
                                   for n in ADHAN if os.path.exists(os.path.join(DATA, "audio", f"adhan_{n}.mp3"))})
         step("mp3_opens", app.player.play("Dhuhr", dict(cfg, force_system_volume=False)))
         app.root.update()
+        import gc
+        gc.collect()  # used to crash here (double-released COM object)
+        step("gc_safe")
         import time
         time.sleep(2)
         step("audio_backend", app.player.backend)
