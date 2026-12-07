@@ -19,5 +19,6 @@
   "force_system_volume": true,
   "adhan_system_volume": 1.0,
 
-  "lock_enabled": true
+  "lock_enabled": true,
+  "lock_transparency": 0
 }

@@ -509,18 +509,32 @@ entry { font-size: 18px; min-width: 460px; padding: 8px; }
 """
 
 
-def make_lock_window(app, prayer, delay_seconds, on_done, iqamah=None, missed_adhan=None):
+def see_through_css(transparency):
+    """Extra CSS for a see-through lock: 0 = solid, up to 80 = mostly see-through."""
+    t = max(0, min(80, int(transparency or 0)))
+    if not t:
+        return b""
+    a = 1 - t / 100
+    return (f"window.prayerlock.see-through {{ background: radial-gradient(circle at 50% 30%, "
+            f"rgba(18,56,47,{a:.2f}) 0%, rgba(6,20,17,{min(1, a + 0.1):.2f}) 75%); }}\n"
+            "window.see-through label { text-shadow: 0 1px 3px rgba(0,0,0,0.95), 0 0 12px rgba(0,0,0,0.8); }\n"
+            ).encode()
+
+
+def make_lock_window(app, prayer, delay_seconds, on_done, iqamah=None, missed_adhan=None, transparency=0):
     import gi
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gtk, Gdk, GLib
 
     provider = Gtk.CssProvider()
-    provider.load_from_data(CSS)
+    provider.load_from_data(CSS + see_through_css(transparency))
     Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
                                               Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
     win = Gtk.ApplicationWindow(application=app, title="Prayer Lock")
     win.add_css_class("prayerlock")
+    if transparency:
+        win.add_css_class("see-through")
     win.set_decorated(False)
     win.set_deletable(False)
     unlock_at = GLib.get_monotonic_time() + delay_seconds * 1_000_000
@@ -612,6 +626,8 @@ def make_lock_window(app, prayer, delay_seconds, on_done, iqamah=None, missed_ad
                 continue
             cover = Gtk.ApplicationWindow(application=app, title="Prayer Lock")
             cover.add_css_class("prayerlock")
+            if transparency:
+                cover.add_css_class("see-through")
             cover.set_decorated(False)
             cover.set_deletable(False)
             lbl = Gtk.Label(label=f"صلاة {ARABIC.get(prayer, '')}\n\nIt's time for {prayer}",
@@ -801,7 +817,8 @@ class Daemon:
                 notify("JazakAllahu khayran",
                        f"May Allah accept your {p} prayer. Today: {st['today']['prayed']}/5.{extra}")
 
-        make_lock_window(self.app, prayer, delay, on_done, iqamah, missed_adhan)
+        make_lock_window(self.app, prayer, delay, on_done, iqamah, missed_adhan,
+                         transparency=self.cfg.get("lock_transparency", 0))
 
 
 PANEL_FILE = os.path.join(STATE_DIR, "today.json")

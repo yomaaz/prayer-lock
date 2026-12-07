@@ -56,6 +56,7 @@ DEFAULT_CONFIG = {
     "force_system_volume": True,
     "adhan_system_volume": 1.0,
     "lock_enabled": True,
+    "lock_transparency": 0,
 }
 
 # Masjid al-Haram recordings; start offset (ms) skips the silence before the voice
@@ -547,6 +548,10 @@ class LockScreen:
                 box.place(relx=.5, rely=.5, anchor="center")
                 label(box, f"صلاة {core.ARABIC.get(prayer, '')}", 40, GOLD, bold=True).pack()
                 label(box, f"It's time for {prayer}", 26, bold=True).pack(pady=(16, 0))
+        t = max(0, min(80, int((app.cfg or {}).get("lock_transparency", 0) or 0)))
+        if t:
+            for w in self.windows:
+                w.attributes("-alpha", 1 - t / 100)  # see what you left the PC on
         self.main = self.windows[0]
         wrap = int(mons[0][2] * 0.7)
 
@@ -719,15 +724,27 @@ class SetupWindow:
             sb.grid(row=1, column=i, padx=4)
             self.iq[p] = sb
 
+        ttk.Label(f, text="5. Lock screen see-through").grid(row=13, column=0, sticky="w", pady=(12, 2))
+        self.trans = tk.IntVar(value=int(c.get("lock_transparency", 0) or 0))
+        self.trans_lbl = ttk.Label(f, width=22)
+        ttk.Scale(f, from_=0, to=80, variable=self.trans, length=220,
+                  command=lambda v: self._trans_text()).grid(row=14, column=0, columnspan=3, sticky="w")
+        self.trans_lbl.grid(row=14, column=3, sticky="w")
+        self._trans_text()
+
         self.auto = tk.BooleanVar(value=get_autostart() or first_run)
         ttk.Checkbutton(f, text="Start Prayer Lock when Windows starts", variable=self.auto
-                        ).grid(row=11, column=0, columnspan=4, sticky="w", pady=(14, 0))
-        ttk.Button(f, text="Save", command=self.save).grid(row=12, column=3, sticky="e", pady=(14, 0))
+                        ).grid(row=15, column=0, columnspan=4, sticky="w", pady=(14, 0))
+        ttk.Button(f, text="Save", command=self.save).grid(row=16, column=3, sticky="e", pady=(14, 0))
         if not first_run:
             w.protocol("WM_DELETE_WINDOW", w.destroy)
         else:
             w.protocol("WM_DELETE_WINDOW", self.cancel_first_run)
         self.q.focus_force()
+
+    def _trans_text(self):
+        v = int(float(self.trans.get()))
+        self.trans_lbl.config(text="Solid" if v == 0 else f"{v}% see-through")
 
     def cancel_first_run(self):
         if messagebox.askyesno("Prayer Lock", "Quit setup? Prayer Lock needs your city to work.", parent=self.win):
@@ -769,6 +786,7 @@ class SetupWindow:
             return
         c["method"] = self.method.get()
         c["asr_method"] = self.asr.get()
+        c["lock_transparency"] = int(float(self.trans.get()))
         try:
             c["iqamah_minutes"] = {p: int(sb.get()) for p, sb in self.iq.items()}
         except ValueError:
@@ -1168,6 +1186,12 @@ def selftest(out):
                                          test=True))
         seq.append(lambda: grab("missed.png"))
         seq.append(lambda: app.lock.finish("prayed"))
+        seq.append(lambda: subprocess.Popen(["notepad.exe"]))
+        seq.append(lambda: (app.cfg.__setitem__("lock_transparency", 40),
+                            app.show_lock("Asr", 569, "x", iqamah=now + dt.timedelta(minutes=5), test=True)))
+        seq.append(lambda: grab("lock_see_through.png"))
+        seq.append(lambda: (app.lock.finish("prayed"), app.cfg.__setitem__("lock_transparency", 0),
+                            subprocess.run(["taskkill", "/IM", "notepad.exe", "/F"], capture_output=True)))
         seq.append(lambda: setattr(app, "popup", AdhanPopup(
             app, "Adhan — Asr (العصر)", "Iqamah at 3:38 PM. The PC will lock at 3:33 PM.", watch=False)))
         seq.append(lambda: grab("adhan_popup.png"))
