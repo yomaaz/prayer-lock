@@ -658,12 +658,9 @@ def make_lock_window(app, prayer, delay_seconds, on_done, iqamah=None, missed_ad
         return True
 
     def on_map(*_):
+        # Shortcuts are switched off via gsettings (block_shortcuts), so we don't ask GNOME to
+        # inhibit them too - that made GNOME show an "allow shortcuts?" dialog on every lock.
         GLib.timeout_add(300, add_covers)  # once we know which monitor the main window is on
-        surface = win.get_surface()
-        try:
-            surface.inhibit_system_shortcuts(None)  # GNOME asks once to allow this
-        except Exception:
-            pass
 
     win.connect("map", on_map)
     win.fullscreen()

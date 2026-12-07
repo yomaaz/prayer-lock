@@ -191,8 +191,6 @@ On **Linux**, everything is in **`~/.local/share/prayer-lock/config.json`**. Edi
 
 **No sound** → Run `prayer-lock test-adhan`. Make sure the files exist in `~/.local/share/prayer-lock/audio/`; re-run `./install.sh` to download them again.
 
-**GNOME asks "allow Prayer Lock to inhibit shortcuts?"** → Click **Allow** (only asked once). This lets the lock screen block Super/Alt+Tab.
-
 **Pressed the emergency button by mistake?** → Top bar / tray menu → **Reopen last prayer screen** (or `prayer-lock redo` on Linux). Your new answer replaces the old one in your stats.
 
 **"Close all apps" says it needs the extension** (Linux) → Log out and back in once after installing or updating.
