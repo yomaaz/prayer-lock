@@ -1,0 +1,156 @@
+# 🕌 Prayer Lock
+
+**Adhan, iqamah, and a lock screen that won't let you skip salah — for Linux (GNOME).**
+
+At every prayer your PC plays the adhan. A few minutes before iqamah the screen locks with a full-screen reminder, and it only unlocks once you click **"I prayed"** (or **"I have an emergency / excuse"**). The next prayer and its countdown sit in your top bar, along with your prayer streak.
+
+---
+
+## ✨ Features
+
+- 🔊 **Adhan at every prayer** — Masjid al-Haram recordings, made loud, with a separate Fajr adhan (*as-salatu khayrun min an-nawm*). The system volume is raised and unmuted while it plays, then put back.
+- ⏹️ **Stop the adhan** anytime: from the notification, the top bar, or the *Stop Adhan* app.
+- 🔒 **Lock screen before iqamah** — locks 5 min before iqamah; the **I prayed** button unlocks 5 min after iqamah. Super key, Alt+Tab, Alt+F4 and hot corners are blocked while it's up.
+- 🆘 **Emergency / excuse button** — always available. Type a reason (optional) and you get a reminder 30 min later to pray when you can.
+- 😴 **"Did you pray?" after sleep** — suspended your PC and woke up after a prayer? It asks about every prayer you missed in the last 18 hours.
+- 🕐 **Top bar** — next prayer + countdown (turns yellow 15 min before, green between adhan and iqamah). Click it for all of today's times, *Play Adhan*, *Stop Adhan*, and your stats.
+- 🔥 **Streaks & stats** — days in a row with all 5 prayers, on-time %, and which prayer needs the most work.
+- 🌍 **Works anywhere** — Umm al-Qura, Muslim World League, ISNA, Egypt, Karachi, Dubai, Kuwait, Qatar, Singapore, Turkey, France, Russia; Standard or Hanafi Asr.
+
+---
+
+## 📦 Install
+
+**Requirements:** Linux with GNOME (Ubuntu 22.04+, Fedora, etc.). Other desktops get everything except the top-bar times.
+
+Open a terminal and run:
+
+```bash
+git clone https://github.com/yomaaz/prayer-lock.git
+cd prayer-lock
+./install.sh
+```
+
+The installer will:
+
+1. Install the few packages it needs (`ffmpeg`, `python3-gi`, GTK 4, `libnotify-bin`, `wireplumber`) — it asks for your password for this step only.
+2. Ask for your **city** → pick it from the list.
+3. Suggest a **calculation method** for your country → press Enter to accept, or pick another.
+4. Ask **Standard or Hanafi** Asr.
+5. Ask the **minutes between adhan and iqamah** for each prayer → press Enter for the defaults (Fajr 25, Dhuhr 20, Asr 20, Maghrib 10, Isha 20).
+6. Download the adhan, start the background service, and install the top-bar extension.
+
+Then **log out and log back in once** so the prayer times appear in the top bar.
+
+> ⚠️ Don't run it with `sudo` — run it as yourself.
+
+---
+
+## 🧪 Try it out
+
+```bash
+prayer-lock times        # today's adhan / lock / iqamah / unlock times
+prayer-lock test-adhan   # play the adhan now
+prayer-lock stop-adhan   # stop it
+prayer-lock test-lock    # show the lock screen (button unlocks after 10 seconds)
+prayer-lock test-missed  # show the "Did you pray?" screen
+prayer-lock stats        # your streak and stats
+```
+
+> If `prayer-lock` isn't found, open a new terminal (or use `~/.local/bin/prayer-lock`).
+
+Tests don't count toward your stats.
+
+---
+
+## 🕰️ What happens at each prayer
+
+| When | What happens |
+|---|---|
+| **Adhan time** | Adhan plays + notification with a *Stop Adhan* button |
+| **2 min before the lock** | "Save your work — the PC is about to lock" |
+| **5 min before iqamah** | 🔒 Screen locks |
+| **5 min after iqamah** | **I prayed** button becomes clickable |
+| **You click I prayed** | Unlocks, logs it, shows your streak |
+
+Example (Riyadh, Umm al-Qura):
+
+```
+Prayer   Adhan      PC locks   Iqamah     Unlock from
+Fajr     04:50 AM   05:10 AM   05:15 AM   05:20 AM
+Dhuhr    11:31 AM   11:46 AM   11:51 AM   11:56 AM
+...
+```
+
+---
+
+## ⚙️ Settings
+
+Everything is in **`~/.local/share/prayer-lock/config.json`**. Edit it with any text editor — changes apply within a few seconds, no restart needed. (From the top bar: click the times → **Edit settings**.)
+
+| Setting | What it does |
+|---|---|
+| `method` | Calculation method (see list above) |
+| `asr_method` | `"Standard"` or `"Hanafi"` |
+| `minute_adjust` | Nudge a prayer to match your masjid, e.g. `"Fajr": 2` = 2 min later |
+| `iqamah_minutes` | Minutes from adhan to iqamah, per prayer |
+| `lock_minutes_before_iqamah` | How early the screen locks (default 5) |
+| `prayed_button_minutes_after_iqamah` | When *I prayed* becomes clickable (default 5) |
+| `warn_minutes_before_iqamah` | Warning notification this many minutes before the lock |
+| `emergency_reminder_minutes` | Reminder delay after using the emergency button |
+| `play_adhan` | `false` to turn the adhan off |
+| `force_system_volume` / `adhan_system_volume` | Raise system volume during the adhan (1.0 = 100%) |
+| `lock_enabled` | `false` to keep the adhan but disable the lock |
+
+**Use your own adhan:** put an mp3 at `~/.local/share/prayer-lock/audio/` and change `adhan_file` / `adhan_fajr_file`.
+
+**Moved to a new city?** Run `./install.sh --reconfigure` from the repo folder.
+
+---
+
+## 🔥 Streaks & stats
+
+- A day counts toward your **streak** when all 5 prayers are marked *prayed* (praying late after the "Did you pray?" screen still counts).
+- Using the emergency button, or leaving a prayer unanswered, ends the streak.
+- Today never breaks your streak while it's still in progress.
+- See them in the top-bar menu or with `prayer-lock stats`. Full history: `~/.local/state/prayer-lock/history.csv`.
+
+---
+
+## 🛠️ Troubleshooting
+
+**Top bar doesn't show the times** → Log out and back in. Still nothing? Run `gnome-extensions enable prayer-times@prayerlock.local` and log out/in again.
+
+**Times are a bit off from my masjid** → Use `minute_adjust` in the settings. If they're way off, check `method` and the coordinates in `config.json`.
+
+**No sound** → Run `prayer-lock test-adhan`. Make sure the files exist in `~/.local/share/prayer-lock/audio/`; re-run `./install.sh` to download them again.
+
+**GNOME asks "allow Prayer Lock to inhibit shortcuts?"** → Click **Allow** (only asked once). This lets the lock screen block Super/Alt+Tab.
+
+**My shortcuts stopped working** (e.g. after a crash) → `prayer-lock restore`
+
+**Is the service running?** → `systemctl --user status prayer-lock`  ·  logs: `journalctl --user -u prayer-lock -f`
+
+**Turn it off temporarily** → `systemctl --user stop prayer-lock` (starts again on next login).
+
+> Prayer Lock is a **commitment tool, not a security lock** — someone determined can get around it (e.g. switching to a text console). It's there to help you, not to fight you.
+
+---
+
+## 🗑️ Uninstall
+
+```bash
+./uninstall.sh            # keeps your prayer history
+./uninstall.sh --purge    # deletes everything, including history
+```
+
+---
+
+## 📝 Notes
+
+- Prayer times are calculated locally (PrayTimes.org algorithm) — no internet needed after install. The installer only goes online to look up your city (open-meteo.com) and download the adhan (archive.org).
+- Times follow your PC's **timezone** — make sure it's set correctly (Settings → System → Date & Time).
+- In Ramadan, Umm al-Qura and Qatar automatically use 120 min for Isha.
+- Very high latitudes (above ~55°) can give unusual Fajr/Isha times in summer — use `minute_adjust` or your masjid's timetable.
+
+May Allah accept from us and from you. 🤲

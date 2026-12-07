@@ -1,0 +1,728 @@
+#!/usr/bin/env python3
+"""Prayer Lock - plays the adhan, then locks the screen at iqamah until you
+confirm "I prayed" (or declare an emergency/excuse).
+
+Usage:
+  prayer_lock.py               run the background daemon
+  prayer_lock.py times         print today's prayer + iqamah times
+  prayer_lock.py stats         show streaks and prayer stats
+  prayer_lock.py test-lock     show the lock screen now (prayed button after 10s)
+  prayer_lock.py test-missed   show the "Did you pray?" screen for a missed prayer
+  prayer_lock.py test-adhan    play the adhan now
+  prayer_lock.py stop-adhan    stop the adhan that is playing
+  prayer_lock.py restore       restore GNOME shortcuts if something went wrong
+"""
+import datetime as dt
+import json
+import math
+import os
+import subprocess
+import sys
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+STATE_DIR = os.path.expanduser("~/.local/state/prayer-lock")
+STATE_FILE = os.path.join(STATE_DIR, "state.json")
+LOG_FILE = os.path.join(STATE_DIR, "history.csv")
+SAVED_KEYS_FILE = os.path.join(STATE_DIR, "saved_shortcuts.json")
+PRAYERS = ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"]
+ARABIC = {"Fajr": "الفجر", "Dhuhr": "الظهر", "Asr": "العصر", "Maghrib": "المغرب", "Isha": "العشاء"}
+
+
+def load_config():
+    with open(os.path.join(APP_DIR, "config.json")) as f:
+        return json.load(f)
+
+
+# --------------------------------------------------------------------------
+# Prayer time calculation (PrayTimes.org algorithm, Umm al-Qura parameters)
+# --------------------------------------------------------------------------
+def _dsin(d): return math.sin(math.radians(d))
+def _dcos(d): return math.cos(math.radians(d))
+def _dtan(d): return math.tan(math.radians(d))
+def _darcsin(x): return math.degrees(math.asin(x))
+def _darccos(x): return math.degrees(math.acos(max(-1.0, min(1.0, x))))
+def _darctan2(y, x): return math.degrees(math.atan2(y, x))
+def _darccot(x): return math.degrees(math.atan(1.0 / x))
+def _fix(a, b): a = a - b * math.floor(a / b); return a + b if a < 0 else a
+
+
+def _julian(y, m, d):
+    if m <= 2:
+        y -= 1
+        m += 12
+    a = math.floor(y / 100)
+    b = 2 - a + math.floor(a / 4)
+    return math.floor(365.25 * (y + 4716)) + math.floor(30.6001 * (m + 1)) + d + b - 1524.5
+
+
+def _sun(jd):
+    D = jd - 2451545.0
+    g = _fix(357.529 + 0.98560028 * D, 360)
+    q = _fix(280.459 + 0.98564736 * D, 360)
+    L = _fix(q + 1.915 * _dsin(g) + 0.020 * _dsin(2 * g), 360)
+    e = 23.439 - 0.00000036 * D
+    ra = _darctan2(_dcos(e) * _dsin(L), _dcos(L)) / 15.0
+    eqt = q / 15.0 - _fix(ra, 24)
+    decl = _darcsin(_dsin(e) * _dsin(L))
+    return decl, eqt
+
+
+def hijri_month(date):
+    """Tabular (Kuwaiti) Hijri month - used only to detect Ramadan."""
+    jd = int(_julian(date.year, date.month, date.day) + 0.5)
+    l = jd - 1948440 + 10632
+    n = (l - 1) // 10631
+    l = l - 10631 * n + 354
+    j = ((10985 - l) // 5316) * ((50 * l) // 17719) + (l // 5670) * ((43 * l) // 15238)
+    l = l - ((30 - j) // 15) * ((17719 * j) // 50) - (j // 16) * ((15238 * j) // 43) + 29
+    return (24 * l) // 709
+
+
+# fajr = sun angle below horizon; isha = angle, or minutes after maghrib (Ramadan value in brackets)
+METHODS = {
+    "Umm al-Qura":          {"fajr_angle": 18.5, "isha_minutes": 90, "isha_minutes_ramadan": 120},
+    "Muslim World League":  {"fajr_angle": 18,   "isha_angle": 17},
+    "ISNA":                 {"fajr_angle": 15,   "isha_angle": 15},
+    "Egypt":                {"fajr_angle": 19.5, "isha_angle": 17.5},
+    "Karachi":              {"fajr_angle": 18,   "isha_angle": 18},
+    "Dubai":                {"fajr_angle": 18.2, "isha_angle": 18.2},
+    "Kuwait":               {"fajr_angle": 18,   "isha_angle": 17.5},
+    "Qatar":                {"fajr_angle": 18,   "isha_minutes": 90},
+    "Singapore":            {"fajr_angle": 20,   "isha_angle": 18},
+    "Turkey":               {"fajr_angle": 18,   "isha_angle": 17},
+    "France (UOIF)":        {"fajr_angle": 12,   "isha_angle": 12},
+    "Russia":               {"fajr_angle": 16,   "isha_angle": 15},
+}
+
+
+def method_params(cfg):
+    """Method defaults, overridden by any explicit values in config.json."""
+    m = dict(METHODS.get(cfg.get("method", "Muslim World League"), METHODS["Muslim World League"]))
+    legacy = {"isha_minutes_after_maghrib": "isha_minutes",
+              "isha_minutes_after_maghrib_ramadan": "isha_minutes_ramadan"}
+    for k in ("fajr_angle", "isha_angle", "isha_minutes", "isha_minutes_ramadan", *legacy):
+        if cfg.get(k) is not None:
+            m[legacy.get(k, k)] = cfg[k]
+    if "isha_minutes" in m:
+        m.pop("isha_angle", None)
+    asr = cfg.get("asr_method", "Standard")
+    m["asr_factor"] = cfg.get("asr_shadow_factor") or (2 if str(asr).lower() == "hanafi" else 1)
+    return m
+
+
+def prayer_times(date, cfg):
+    """Return {prayer: datetime} (local time) for the given date."""
+    m = method_params(cfg)
+    lat, lng = cfg["latitude"], cfg["longitude"]
+    offset = dt.datetime.combine(date, dt.time(12)).astimezone().utcoffset()
+    tz = offset.total_seconds() / 3600.0
+    jdate = _julian(date.year, date.month, date.day) - lng / (15 * 24.0)
+
+    def mid_day(t):
+        return _fix(12 - _sun(jdate + t)[1], 24)
+
+    def angle_time(angle, t, ccw=False):
+        decl = _sun(jdate + t)[0]
+        T = _darccos((-_dsin(angle) - _dsin(decl) * _dsin(lat)) / (_dcos(decl) * _dcos(lat))) / 15.0
+        return mid_day(t) + (-T if ccw else T)
+
+    def asr(factor, t):
+        decl = _sun(jdate + t)[0]
+        return angle_time(-_darccot(factor + _dtan(abs(lat - decl))), t)
+
+    # first approximation, then one refinement pass
+    est = {"fajr": 5, "sunrise": 6, "dhuhr": 12, "asr": 13, "maghrib": 18, "isha": 18}
+    for _ in range(2):
+        p = {k: v / 24.0 for k, v in est.items()}
+        est = {
+            "fajr": angle_time(m["fajr_angle"], p["fajr"], ccw=True),
+            "sunrise": angle_time(0.833, p["sunrise"], ccw=True),
+            "dhuhr": mid_day(p["dhuhr"]),
+            "asr": asr(m["asr_factor"], p["asr"]),
+            "maghrib": angle_time(0.833, p["maghrib"]),
+            "isha": angle_time(m.get("isha_angle", 18), p["isha"]),
+        }
+    if "isha_minutes" in m:
+        mins = m.get("isha_minutes_ramadan", m["isha_minutes"]) if hijri_month(date) == 9 else m["isha_minutes"]
+        isha = est["maghrib"] + mins / 60.0
+    else:
+        isha = est["isha"]
+    hours = {
+        "Fajr": est["fajr"], "Dhuhr": est["dhuhr"], "Asr": est["asr"],
+        "Maghrib": est["maghrib"], "Isha": isha,
+    }
+    out = {}
+    midnight = dt.datetime.combine(date, dt.time(0))
+    for name, h in hours.items():
+        local = h + tz - lng / 15.0
+        minutes = math.ceil(local * 60 - 1e-9) if name != "Dhuhr" else round(local * 60)
+        minutes += cfg.get("minute_adjust", {}).get(name, 0)
+        out[name] = midnight + dt.timedelta(minutes=minutes)
+    return out
+
+
+def schedule(date, cfg):
+    """List of (prayer, adhan_dt, iqamah_dt) for a date."""
+    times = prayer_times(date, cfg)
+    return [(p, times[p], times[p] + dt.timedelta(minutes=cfg["iqamah_minutes"][p])) for p in PRAYERS]
+
+
+# --------------------------------------------------------------------------
+# State / logging
+# --------------------------------------------------------------------------
+def load_state():
+    try:
+        with open(STATE_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return {"done": []}
+
+
+def save_state(state):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    cutoff = (dt.date.today() - dt.timedelta(days=2)).isoformat()
+    state["done"] = [k for k in state["done"] if k[:10] >= cutoff]
+    with open(STATE_FILE, "w") as f:
+        json.dump(state, f)
+
+
+def log_event(prayer, result, note="", day=None):
+    """result: prayed | prayed-late | emergency | emergency-late. day = date the prayer belongs to."""
+    import csv
+    os.makedirs(STATE_DIR, exist_ok=True)
+    new = not os.path.exists(LOG_FILE)
+    with open(LOG_FILE, "a", newline="") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(["timestamp", "day", "prayer", "result", "note"])
+        w.writerow([dt.datetime.now().isoformat(timespec="seconds"),
+                    day or dt.date.today().isoformat(), prayer, result, note.replace("\n", " ")])
+
+
+def read_history():
+    """{(day, prayer): result} - the last answer wins."""
+    import csv
+    out = {}
+    try:
+        with open(LOG_FILE, newline="") as f:
+            for row in csv.DictReader(f):
+                if row.get("prayer") in PRAYERS:
+                    out[(row.get("day") or row["timestamp"][:10], row["prayer"])] = row["result"]
+    except FileNotFoundError:
+        pass
+    return out
+
+
+def compute_stats(today=None):
+    """Streaks: consecutive days with all 5 prayers prayed (late counts; an
+    emergency/excuse or an unanswered prayer breaks it). Today never breaks
+    the streak while it is still in progress."""
+    today = today or dt.date.today()
+    hist = read_history()
+    prayed = lambda r: r is not None and r.startswith("prayed")
+
+    def day_status(d):
+        rs = [hist.get((d.isoformat(), p)) for p in PRAYERS]
+        if all(prayed(r) for r in rs):
+            return "full"
+        if any(r is not None and not prayed(r) for r in rs):
+            return "broken"
+        return "partial"  # some prayers not answered (yet)
+
+    # current streak
+    streak = 1 if day_status(today) == "full" else 0
+    if day_status(today) == "broken":
+        streak = 0
+    else:
+        d = today - dt.timedelta(days=1)
+        while day_status(d) == "full":
+            streak += 1
+            d -= dt.timedelta(days=1)
+
+    # best streak over all history
+    days = sorted({dt.date.fromisoformat(k[0]) for k in hist})
+    best = run = 0
+    prev = None
+    for d in days:
+        if day_status(d) == "full":
+            run = run + 1 if prev and (d - prev).days == 1 and day_status(prev) == "full" else 1
+            best = max(best, run)
+        prev = d
+    best = max(best, streak)
+
+    def window(n):
+        start = today - dt.timedelta(days=n - 1)
+        rows = [(k, r) for k, r in hist.items() if start.isoformat() <= k[0] <= today.isoformat()]
+        return {
+            "prayed": sum(prayed(r) for _, r in rows),
+            "on_time": sum(r == "prayed" for _, r in rows),
+            "late": sum(r == "prayed-late" for _, r in rows),
+            "excused": sum(not prayed(r) for _, r in rows),
+            "answered": len(rows),
+        }
+
+    per_prayer = {}
+    start30 = (today - dt.timedelta(days=29)).isoformat()
+    for p in PRAYERS:
+        rs = [r for (d, pr), r in hist.items() if pr == p and d >= start30]
+        per_prayer[p] = {"on_time": sum(r == "prayed" for r in rs), "answered": len(rs)}
+
+    today_rs = {p: hist.get((today.isoformat(), p)) for p in PRAYERS}
+    return {
+        "streak": streak, "best_streak": best,
+        "today": {"prayed": sum(prayed(r) for r in today_rs.values()), "results": today_rs},
+        "week": window(7), "month": window(30), "per_prayer_30": per_prayer,
+        "all_time_prayed": sum(prayed(r) for r in hist.values()),
+    }
+
+
+def print_stats():
+    s = compute_stats()
+    pct = lambda a, b: f"{100 * a // b}%" if b else "—"
+    print(f"Current streak: {s['streak']} day(s)   ·   Best: {s['best_streak']}")
+    marks = {"prayed": "✔ on time", "prayed-late": "✔ late", "emergency": "✖ excuse",
+             "emergency-late": "✖ excuse", None: "·"}
+    print("Today:   " + "  ".join(f"{p} {marks.get(r, r)}" for p, r in s["today"]["results"].items()))
+    for label, w in (("Last 7 days", s["week"]), ("Last 30 days", s["month"])):
+        print(f"{label}: {w['prayed']} prayed ({w['on_time']} on time, {w['late']} late), "
+              f"{w['excused']} excused  ·  on time {pct(w['on_time'], w['answered'])}")
+    print("On time per prayer (30 days): " + "  ".join(
+        f"{p} {pct(v['on_time'], v['answered'])}" for p, v in s["per_prayer_30"].items()))
+    print(f"Total prayers prayed: {s['all_time_prayed']}")
+
+
+def notify(title, body, urgent=False):
+    args = ["notify-send", "-a", "Prayer Lock", "-i", "appointment-soon"]
+    if urgent:
+        args += ["-u", "critical"]
+    subprocess.Popen(args + [title, body])
+
+
+_adhan_proc = None
+SINK = "@DEFAULT_AUDIO_SINK@"
+
+
+def _get_sink_volume():
+    """Return (volume_float, muted_bool) of the default speaker, or None."""
+    r = subprocess.run(["wpctl", "get-volume", SINK], capture_output=True, text=True)
+    if r.returncode != 0 or "Volume:" not in r.stdout:
+        return None
+    return float(r.stdout.split()[1]), "MUTED" in r.stdout
+
+
+def _set_sink_volume(vol, muted):
+    subprocess.run(["wpctl", "set-mute", SINK, "1" if muted else "0"])
+    subprocess.run(["wpctl", "set-volume", SINK, f"{vol:.2f}"])
+
+
+def play_adhan(cfg, prayer, title=None, body=None):
+    """Play the adhan loudly (raises + unmutes system volume, restores it after)
+    and show a notification with a "Stop Adhan" button."""
+    import threading
+    global _adhan_proc
+    stop_adhan()
+    name = cfg["adhan_fajr_file"] if prayer == "Fajr" else cfg["adhan_file"]
+    path = os.path.join(APP_DIR, name)
+    if not os.path.exists(path):
+        return None
+
+    saved = _get_sink_volume() if cfg.get("force_system_volume", True) else None
+    if saved:
+        _set_sink_volume(max(saved[0], cfg.get("adhan_system_volume", 1.0)), False)
+
+    proc = subprocess.Popen(
+        ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "-volume", str(cfg["adhan_volume"]), path])
+    _adhan_proc = proc
+
+    def restore_after():
+        proc.wait()
+        if saved:
+            _set_sink_volume(*saved)
+
+    def stop_button():
+        r = subprocess.run(
+            ["notify-send", "-a", "Prayer Lock", "-i", "audio-volume-high", "-u", "critical",
+             "-A", "stop=Stop Adhan", title or f"Adhan — {prayer}", body or "Tap “Stop Adhan” to end it."],
+            capture_output=True, text=True)
+        if r.stdout.strip() == "stop" and proc.poll() is None:
+            proc.terminate()
+
+    threading.Thread(target=restore_after).start()
+    threading.Thread(target=stop_button, daemon=True).start()
+    return proc
+
+
+def stop_adhan():
+    global _adhan_proc
+    if _adhan_proc and _adhan_proc.poll() is None:
+        _adhan_proc.terminate()
+    _adhan_proc = None
+
+
+def stop_adhan_anywhere():
+    """Stop an adhan played by the background service (used by `stop-adhan`)."""
+    subprocess.run(["pkill", "-f", f"ffplay .*{APP_DIR}/audio/"])
+
+
+# --------------------------------------------------------------------------
+# GNOME shortcut blocking while locked (restored afterwards)
+# --------------------------------------------------------------------------
+BLOCK_KEYS = [
+    ("org.gnome.mutter", "overlay-key", "''"),
+    ("org.gnome.desktop.interface", "enable-hot-corners", "false"),
+    ("org.gnome.shell.keybindings", "toggle-overview", "[]"),
+    ("org.gnome.shell.keybindings", "toggle-application-view", "[]"),
+    ("org.gnome.shell.keybindings", "toggle-message-tray", "[]"),
+    ("org.gnome.shell.keybindings", "toggle-quick-settings", "[]"),
+    ("org.gnome.shell.keybindings", "focus-active-notification", "[]"),
+] + [("org.gnome.desktop.wm.keybindings", k, "[]") for k in [
+    "switch-applications", "switch-applications-backward", "switch-windows", "switch-windows-backward",
+    "switch-group", "switch-group-backward", "cycle-windows", "cycle-windows-backward", "cycle-group",
+    "cycle-group-backward", "switch-panels", "cycle-panels", "minimize", "show-desktop", "close",
+    "toggle-fullscreen", "unmaximize", "panel-run-dialog", "panel-main-menu", "activate-window-menu",
+    "switch-to-workspace-left", "switch-to-workspace-right", "switch-to-workspace-up",
+    "switch-to-workspace-down", "switch-to-workspace-last", "switch-to-workspace-1",
+    "move-to-workspace-left", "move-to-workspace-right", "move-to-monitor-left", "move-to-monitor-right",
+]] + [("org.gnome.shell.keybindings", f"switch-to-application-{i}", "[]") for i in range(1, 10)]
+
+
+def _gs(*args):
+    r = subprocess.run(["gsettings", *args], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def block_shortcuts():
+    if os.path.exists(SAVED_KEYS_FILE):
+        return  # already blocked (saved values are the originals)
+    saved = []
+    for schema, key, _ in BLOCK_KEYS:
+        val = _gs("get", schema, key)
+        if val is not None:
+            saved.append([schema, key, val])
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(SAVED_KEYS_FILE, "w") as f:
+        json.dump(saved, f)
+    for schema, key, val in BLOCK_KEYS:
+        _gs("set", schema, key, val)
+
+
+def restore_shortcuts():
+    if not os.path.exists(SAVED_KEYS_FILE):
+        return
+    with open(SAVED_KEYS_FILE) as f:
+        saved = json.load(f)
+    for schema, key, val in saved:
+        _gs("set", schema, key, val)
+    os.remove(SAVED_KEYS_FILE)
+
+
+# --------------------------------------------------------------------------
+# Lock screen (GTK4)
+# --------------------------------------------------------------------------
+CSS = b"""
+window.prayerlock { background: radial-gradient(circle at 50% 30%, #12382f 0%, #061411 75%); }
+.arabic   { font-size: 64px; color: #e8d9a8; font-weight: bold; }
+.title    { font-size: 40px; color: #ffffff; font-weight: bold; }
+.sub      { font-size: 20px; color: #b9c9c3; }
+.clock    { font-size: 22px; color: #e8d9a8; }
+.ayah     { font-size: 18px; color: #8fb3a7; font-style: italic; }
+button.prayed { background: #1f8a5b; color: white; font-size: 22px; font-weight: bold;
+                padding: 18px 40px; border-radius: 14px; border: none; }
+button.prayed:disabled { background: #2b3d37; color: #7d8f89; }
+button.emergency { background: transparent; color: #e7a6a0; font-size: 16px;
+                   padding: 10px 26px; border-radius: 12px; border: 1px solid #7a3f3a; }
+button.confirm { background: #a8473f; color: white; font-size: 18px; padding: 12px 30px; border-radius: 12px; border: none; }
+button.back { background: transparent; color: #b9c9c3; font-size: 16px; padding: 12px 30px; border-radius: 12px; border: 1px solid #3e5a51; }
+entry { font-size: 18px; min-width: 460px; padding: 8px; }
+"""
+
+
+def make_lock_window(app, prayer, delay_seconds, on_done, iqamah=None, missed_adhan=None):
+    import gi
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk, Gdk, GLib
+
+    provider = Gtk.CssProvider()
+    provider.load_from_data(CSS)
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
+                                              Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    win = Gtk.ApplicationWindow(application=app, title="Prayer Lock")
+    win.add_css_class("prayerlock")
+    win.set_decorated(False)
+    win.set_deletable(False)
+    unlock_at = GLib.get_monotonic_time() + delay_seconds * 1_000_000
+    state = {"finished": False}
+
+    stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+    win.set_child(stack)
+
+    # --- main page
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+    for text, cls in [(f"صلاة {ARABIC.get(prayer, '')}", "arabic"),
+                      (f"Did you pray {prayer}?" if missed_adhan else
+                       f"It's time for {prayer} — Iqamah at {iqamah:%I:%M %p}" if iqamah
+                       else f"It's time for {prayer}", "title"),
+                      (f"Your PC was asleep/off when {prayer} came in at {missed_adhan:%I:%M %p}. "
+                       "If you haven't prayed yet, go pray now, then confirm." if missed_adhan else
+                       "Get up, make wudu and pray. The PC will unlock after you confirm.", "sub")]:
+        lbl = Gtk.Label(label=text)
+        lbl.add_css_class(cls)
+        box.append(lbl)
+    clock = Gtk.Label()
+    clock.add_css_class("clock")
+    box.append(clock)
+    ayah = Gtk.Label(label="“Indeed, prayer has been decreed upon the believers a decree of specified times.” — An-Nisa 4:103")
+    ayah.add_css_class("ayah")
+    ayah.set_margin_bottom(24)
+    box.append(ayah)
+    prayed = Gtk.Button(label="I prayed", halign=Gtk.Align.CENTER)
+    prayed.add_css_class("prayed")
+    prayed.set_sensitive(delay_seconds <= 0)
+    box.append(prayed)
+    emergency = Gtk.Button(label="I have an emergency / excuse", halign=Gtk.Align.CENTER)
+    emergency.add_css_class("emergency")
+    emergency.set_margin_top(10)
+    box.append(emergency)
+    stack.add_named(box, "main")
+
+    # --- emergency confirmation page
+    ebox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+    for text, cls in [("Emergency / Excuse", "title"),
+                      ("Allah knows what is in your heart. What is the reason? (optional)", "sub")]:
+        lbl = Gtk.Label(label=text)
+        lbl.add_css_class(cls)
+        ebox.append(lbl)
+    reason = Gtk.Entry(placeholder_text="e.g. travelling, sick, menstruation, urgent call...", halign=Gtk.Align.CENTER)
+    ebox.append(reason)
+    note = Gtk.Label(label="Don't forget to pray as soon as you are able — you'll get a reminder.")
+    note.add_css_class("sub")
+    ebox.append(note)
+    row = Gtk.Box(spacing=16, halign=Gtk.Align.CENTER)
+    back = Gtk.Button(label="Back")
+    back.add_css_class("back")
+    confirm = Gtk.Button(label="Confirm emergency / excuse")
+    confirm.add_css_class("confirm")
+    row.append(back)
+    row.append(confirm)
+    ebox.append(row)
+    stack.add_named(ebox, "emergency")
+
+    def finish(result, text=""):
+        state["finished"] = True
+        win.destroy()
+        on_done(prayer, result, text)
+
+    prayed.connect("clicked", lambda *_: finish("prayed"))
+    emergency.connect("clicked", lambda *_: (stack.set_visible_child_name("emergency"), reason.grab_focus()))
+    back.connect("clicked", lambda *_: stack.set_visible_child_name("main"))
+    confirm.connect("clicked", lambda *_: finish("emergency", reason.get_text()))
+    win.connect("close-request", lambda *_: not state["finished"])  # block Alt+F4
+
+    def tick():
+        if state["finished"]:
+            return False
+        remaining = max(0, int((unlock_at - GLib.get_monotonic_time()) / 1_000_000))
+        now = dt.datetime.now().strftime("%I:%M %p")
+        if remaining > 0:
+            clock.set_text(f"{now}   ·   button unlocks in {remaining // 60}:{remaining % 60:02d}")
+        else:
+            clock.set_text(now)
+            prayed.set_sensitive(True)
+        if not win.is_fullscreen():
+            win.fullscreen()
+        if not win.is_active():
+            win.present()
+        return True
+
+    def on_map(*_):
+        surface = win.get_surface()
+        try:
+            surface.inhibit_system_shortcuts(None)  # GNOME asks once to allow this
+        except Exception:
+            pass
+
+    win.connect("map", on_map)
+    win.fullscreen()
+    win.present()
+    tick()
+    GLib.timeout_add(1000, tick)
+    return win
+
+
+# --------------------------------------------------------------------------
+# Daemon
+# --------------------------------------------------------------------------
+class Daemon:
+    ADHAN_GRACE = dt.timedelta(minutes=3)    # play adhan only if we're this close to it
+    MISSED_WINDOW = dt.timedelta(hours=18)   # after waking the PC, ask about unanswered prayers this recent
+    MISSED_AFTER = dt.timedelta(minutes=2)   # lock that started this late = PC was asleep/off
+
+    def __init__(self, test_lock=False):
+        import gi
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk, GLib
+        self.Gtk, self.GLib = Gtk, GLib
+        self.cfg = load_config()
+        self.state = load_state()
+        self.locked = None
+        self.test_lock = test_lock
+        self.app = Gtk.Application(application_id="local.prayerlock" + (".test" if test_lock else ""))
+        self.app.connect("activate", self.on_activate)
+
+    def run(self):
+        return self.app.run([])
+
+    def on_activate(self, app):
+        if getattr(self, "_started", False):
+            return
+        self._started = True
+        app.hold()
+        restore_shortcuts()  # recover from a crash while locked
+        if self.test_lock == "missed":
+            self.show_lock("Dhuhr", 0, test=True,
+                           missed_adhan=dt.datetime.now().replace(hour=11, minute=31))
+            return
+        if self.test_lock:
+            self.show_lock("Test", 10, test=True)
+            return
+        self.check()
+        self.GLib.timeout_add_seconds(10, self.check)
+
+    def done(self, key):
+        return key in self.state["done"]
+
+    def mark(self, key):
+        self.state["done"].append(key)
+        save_state(self.state)
+
+    def check(self):
+        try:
+            self.cfg = load_config()
+        except Exception:
+            pass
+        now = dt.datetime.now()
+        try:
+            write_panel_file(self.cfg)
+        except Exception as e:
+            print("panel file:", e, file=sys.stderr)
+        for day in (now.date() - dt.timedelta(days=1), now.date()):
+            for prayer, adhan, iqamah in schedule(day, self.cfg):
+                key = f"{day.isoformat()}-{prayer}"
+                lock_at = iqamah - dt.timedelta(minutes=self.cfg["lock_minutes_before_iqamah"])
+                warn = lock_at - dt.timedelta(minutes=self.cfg["warn_minutes_before_iqamah"])
+                unlock_at = iqamah + dt.timedelta(minutes=self.cfg["prayed_button_minutes_after_iqamah"])
+                if adhan <= now and not self.done(key + "-adhan"):
+                    self.mark(key + "-adhan")
+                    if now - adhan < self.ADHAN_GRACE:
+                        title = f"Adhan — {prayer} ({ARABIC[prayer]})"
+                        body = f"Iqamah at {iqamah:%I:%M %p}. The PC will lock at {lock_at:%I:%M %p}."
+                        if self.cfg["play_adhan"]:
+                            play_adhan(self.cfg, prayer, title, body)
+                        else:
+                            notify(title, body)
+                if warn <= now < lock_at and not self.done(key + "-warn"):
+                    self.mark(key + "-warn")
+                    notify(f"PC locks for {prayer} in {self.cfg['warn_minutes_before_iqamah']} min",
+                           "Save your work — the PC is about to lock.", urgent=True)
+                if lock_at <= now and not self.done(key + "-lock") and self.locked is None:
+                    if now - lock_at < self.MISSED_WINDOW and self.cfg.get("lock_enabled", True):
+                        delay = max(0, int((unlock_at - now).total_seconds()))
+                        missed = adhan if now - lock_at > self.MISSED_AFTER else None
+                        self.show_lock(prayer, delay, key=key, iqamah=iqamah, missed_adhan=missed)
+                    else:
+                        self.mark(key + "-lock")
+        return True
+
+    def show_lock(self, prayer, delay, key=None, test=False, iqamah=None, missed_adhan=None):
+        self.locked = prayer
+        stop_adhan()
+        block_shortcuts()
+
+        def on_done(p, result, text):
+            restore_shortcuts()
+            self.locked = None
+            if test:
+                print(f"test result: {result} {text}")
+                self.app.quit()
+                return
+            self.mark(key + "-lock")
+            log_event(p, result + ("-late" if missed_adhan else ""), text, day=key[:10])
+            # ask about the next missed prayer (if any) right away
+            self.GLib.timeout_add_seconds(2, lambda: (self.check(), False)[1])
+            if result == "emergency":
+                mins = self.cfg["emergency_reminder_minutes"]
+                self.GLib.timeout_add_seconds(mins * 60, lambda: (notify(
+                    f"Reminder: have you prayed {p} yet?",
+                    "Pray as soon as you are able, in sha Allah.", urgent=True), False)[1])
+            else:
+                st = compute_stats()
+                extra = f" Streak: {st['streak']} day(s)." if st["streak"] else ""
+                notify("JazakAllahu khayran",
+                       f"May Allah accept your {p} prayer. Today: {st['today']['prayed']}/5.{extra}")
+
+        make_lock_window(self.app, prayer, delay, on_done, iqamah, missed_adhan)
+
+
+PANEL_FILE = os.path.join(STATE_DIR, "today.json")
+
+
+def write_panel_file(cfg):
+    """Times for the GNOME top-bar extension (today + tomorrow)."""
+    today = dt.date.today()
+    rows = []
+    for day in (today, today + dt.timedelta(days=1)):
+        for prayer, adhan, iqamah in schedule(day, cfg):
+            lock = iqamah - dt.timedelta(minutes=cfg["lock_minutes_before_iqamah"])
+            rows.append({"day": day.isoformat(), "prayer": prayer, "arabic": ARABIC[prayer],
+                         "adhan": int(adhan.timestamp()), "iqamah": int(iqamah.timestamp()),
+                         "lock": int(lock.timestamp())})
+    data = {"city": cfg["city"], "updated": int(dt.datetime.now().timestamp()), "prayers": rows,
+            "stats": compute_stats()}
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = PANEL_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, PANEL_FILE)
+
+
+def print_times():
+    cfg = load_config()
+    today = dt.date.today()
+    print(f"{cfg['city']} — {cfg['method']} — {today:%A %d %B %Y}\n")
+    print(f"{'Prayer':<9}{'Adhan':<11}{'PC locks':<11}{'Iqamah':<11}{'Unlock from':<11}")
+    for prayer, adhan, iqamah in schedule(today, cfg):
+        lock = iqamah - dt.timedelta(minutes=cfg["lock_minutes_before_iqamah"])
+        unlock = iqamah + dt.timedelta(minutes=cfg["prayed_button_minutes_after_iqamah"])
+        print(f"{prayer:<9}" + "".join(f"{t:%I:%M %p}".ljust(11) for t in (adhan, lock, iqamah, unlock)))
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
+    if cmd == "stats":
+        print_stats()
+    elif cmd == "times":
+        print_times()
+    elif cmd == "test-adhan":
+        cfg = load_config()
+        stop_adhan_anywhere()  # don't play two at once
+        proc = play_adhan(cfg, sys.argv[2] if len(sys.argv) > 2 else "Dhuhr")
+        if proc:
+            proc.wait()
+    elif cmd == "stop-adhan":
+        stop_adhan_anywhere()
+    elif cmd == "restore":
+        restore_shortcuts()
+        print("Shortcuts restored.")
+    elif cmd == "test-lock":
+        Daemon(test_lock=True).run()
+    elif cmd == "test-missed":
+        Daemon(test_lock="missed").run()
+    elif cmd == "run":
+        Daemon().run()
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main()

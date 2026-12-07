@@ -1,0 +1,7 @@
+{
+  "uuid": "prayer-times@prayerlock.local",
+  "name": "Prayer Times",
+  "description": "Shows the next prayer, adhan and iqamah times from Prayer Lock in the top bar.",
+  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "version": 1
+}

@@ -1,0 +1,23 @@
+{
+  "city": "Makkah, Saudi Arabia",
+  "latitude": 21.4225,
+  "longitude": 39.8262,
+  "method": "Umm al-Qura",
+  "asr_method": "Standard",
+  "minute_adjust": {"Fajr": 0, "Dhuhr": 0, "Asr": 0, "Maghrib": 0, "Isha": 0},
+
+  "iqamah_minutes": {"Fajr": 25, "Dhuhr": 20, "Asr": 20, "Maghrib": 10, "Isha": 20},
+  "warn_minutes_before_iqamah": 2,
+  "lock_minutes_before_iqamah": 5,
+  "prayed_button_minutes_after_iqamah": 5,
+  "emergency_reminder_minutes": 30,
+
+  "play_adhan": true,
+  "adhan_file": "audio/adhan_loud.mp3",
+  "adhan_fajr_file": "audio/adhan_fajr_loud.mp3",
+  "adhan_volume": 100,
+  "force_system_volume": true,
+  "adhan_system_volume": 1.0,
+
+  "lock_enabled": true
+}
